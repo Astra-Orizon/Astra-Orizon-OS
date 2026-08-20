@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+project=$(cd "$(dirname "$0")/.." && pwd)
+build="$project/build/uefi"
+image="$project/astra-hardware.img"
+tree="$project/hardware-boot"
+gnu_efi="$project/tools/gnu-efi/usr"
+
+for tool in gcc ld objcopy truncate mformat mmd mcopy; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        printf 'UEFI build: required command is missing: %s\n' "$tool" >&2
+        exit 1
+    }
+done
+
+[[ -f "$project/kernel.bin" ]] || {
+    printf 'UEFI build: kernel.bin has not been built\n' >&2
+    exit 1
+}
+
+[[ -f "$gnu_efi/lib/elf_x86_64_efi.lds" &&
+   -f "$gnu_efi/lib/crt0-efi-x86_64.o" ]] || {
+    printf 'UEFI build: local GNU-EFI toolchain is missing under %s\n' "$gnu_efi" >&2
+    exit 1
+}
+
+mkdir -p "$build" "$tree/EFI/BOOT"
+cp "$project/kernel.bin" "$build/kernel.elf"
+
+gcc -m64 -ffreestanding -fno-stack-protector -fpic -fshort-wchar \
+    -mno-red-zone -maccumulate-outgoing-args -fno-asynchronous-unwind-tables \
+    -fno-unwind-tables -Wall -Wextra -c "$project/uefi/loader.c" \
+    -o "$build/loader.o"
+gcc -m64 -ffreestanding -fno-stack-protector -fpic -mno-red-zone \
+    -c "$project/uefi/transition.S" -o "$build/transition.o"
+
+(
+    cd "$build"
+    objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+        kernel.elf kernel-embed.o
+    ld -nostdlib -znocombreloc -T "$gnu_efi/lib/elf_x86_64_efi.lds" \
+        -shared -Bsymbolic "$gnu_efi/lib/crt0-efi-x86_64.o" \
+        loader.o transition.o kernel-embed.o -L"$gnu_efi/lib" \
+        -lefi -lgnuefi -o loader.so
+    objcopy -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
+        -j .rel -j .rela -j .reloc --target=efi-app-x86_64 \
+        loader.so BOOTX64.EFI
+)
+
+cp "$build/BOOTX64.EFI" "$tree/EFI/BOOT/BOOTX64.EFI"
+truncate -s 64M "$image"
+mformat -i "$image" -F -v ASTRAHW ::
+mmd -i "$image" ::/EFI
+mmd -i "$image" ::/EFI/BOOT
+mcopy -i "$image" "$build/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+
+printf 'Built UEFI hardware image: %s\n' "$image"
