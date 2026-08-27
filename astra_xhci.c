@@ -33,9 +33,9 @@ static trb_t transfer_ring[XHCI_SLOTS][32][XHCI_TRBS] __attribute__((aligned(64)
 static u8 transfer_i[XHCI_SLOTS][32],transfer_cycle[XHCI_SLOTS][32];
 static u8 report_data[XHCI_SLOTS][32][64] __attribute__((aligned(64)));
 
-typedef struct{u8 used,slot,port,speed,protocol,interface,dci,max_packet;u8 old_report[8];}usb_dev_t;
+typedef struct{u8 used,slot,port,speed,protocol,interface,dci,max_packet,type;u8 old_report[8];}usb_dev_t;
 static usb_dev_t devices[XHCI_SLOTS][32];
-static int keyboard_count,mouse_count;
+static int keyboard_count,mouse_count,gamepad_count;
 static int xdebug;
 
 static void zero(void*d,u32 n){u8*p=d;while(n--)*p++=0;}
@@ -71,7 +71,11 @@ static int event_take(trb_t*out){
     w32(xrun+0x20,0x18,r32(xrun+0x20,0x18)|8u);
     return 1;}
 static int wait_event(u32 wanted,u8 slot,u8 dci,trb_t*out){
-    for(u32 spin=0;spin<12000000u;spin++){
+    /* Commands complete quickly, but physical USB devices may spend hundreds
+     * of milliseconds in bus-level retries before producing a transfer
+     * event. QEMU completes immediately and previously hid this distinction. */
+    u32 limit=wanted==32?120000000u:12000000u;
+    for(u32 spin=0;spin<limit;spin++){
         trb_t e;if(!event_take(&e))continue;u32 type=(e.control>>10)&63u;
         if(type!=wanted)continue;
         if(slot&&((e.control>>24)&255u)!=slot)continue;
@@ -95,8 +99,10 @@ static int control_transfer(u8 slot,const u8 setup[8],void*data,u16 length,int i
     u32 a=(u32)setup[0]|((u32)setup[1]<<8)|((u32)setup[2]<<16)|((u32)setup[3]<<24);
     u32 b=(u32)setup[4]|((u32)setup[5]<<8)|((u32)setup[6]<<16)|((u32)setup[7]<<24);
     u32 trt=length?(in?3u:2u):0u;
-    ring_push(ring,i,cycle,a,b,8,(2u<<10)|(1u<<6)|(1u<<4)|(trt<<16));
-    if(length)ring_push(ring,i,cycle,(u32)data,0,length,(3u<<10)|(1u<<4)|(in?(1u<<16):0));
+    /* Setup/Data/Status are intrinsically one control TD. CH must remain
+     * clear; setting it is tolerated by QEMU but stalls some AMD xHCs. */
+    ring_push(ring,i,cycle,a,b,8,(2u<<10)|(1u<<6)|(trt<<16));
+    if(length)ring_push(ring,i,cycle,(u32)data,0,length,(3u<<10)|(in?(1u<<16):0));
     ring_push(ring,i,cycle,0,0,0,(4u<<10)|(1u<<5)|((!length||!in)?(1u<<16):0));
     barrier();w32(xdoor,(u32)slot*4u,1);trb_t e;
     if(!wait_event(32,slot,1,&e)){xdebug=-201;return-1;}
@@ -115,24 +121,34 @@ static u8 interval_value(u8 speed,u8 interval){
 
 static int configure_hid(u8 slot,u8 port,u8 speed){
     xdebug=1300+port;
-    u8 descriptor[512],head[18];int got=get_descriptor(slot,1,0,head,sizeof(head));
-    if(got<18){if(xdebug>=0)xdebug=1400+port;return 0;}
-    u8 mps=head[7];if(!mps)mps=speed==3?64:8;
-    /* Update endpoint zero's packet size after reading the device descriptor. */
+    u8 descriptor[512],head[18];
+    /* USB enumeration starts with exactly eight descriptor bytes because a
+     * full-speed device may use an EP0 packet size larger than the initial
+     * eight-byte default. Asking for all 18 bytes first makes real devices
+     * return a packet the xHC considers oversized (transaction error). */
+    int got=get_descriptor(slot,1,0,head,8);
+    if(got<8){if(xdebug>=0)xdebug=1400+port;return 0;}
+    u16 mps=speed>=4?(u16)(1u<<head[7]):head[7];
+    if(!mps)mps=speed==3?64:8;
+    /* Update endpoint zero's packet size before requesting the full device
+     * descriptor. SuperSpeed encodes bMaxPacketSize0 as a power of two. */
     zero(input_ctx[slot],33*xctxsz);ictx(slot,0)[1]=2u;
     copy(ictx(slot,2),dctx(slot,1),xctxsz);ictx(slot,2)[1]=(ictx(slot,2)[1]&0xFFFFu)|((u32)mps<<16);
     if(!command((u32)input_ctx[slot],0,(13u<<10)|((u32)slot<<24),0)){if(xdebug>=0)xdebug=1500+port;return 0;}
+    got=get_descriptor(slot,1,0,head,sizeof(head));
+    if(got<18){if(xdebug>=0)xdebug=1400+port;return 0;}
     got=get_descriptor(slot,2,0,descriptor,9);if(got<9){if(xdebug>=0)xdebug=1600+port;return 0;}
     u16 total=(u16)descriptor[2]|((u16)descriptor[3]<<8);if(total>sizeof(descriptor))total=sizeof(descriptor);
     got=get_descriptor(slot,2,0,descriptor,total);if(got<9){if(xdebug>=0)xdebug=1700+port;return 0;}
-    typedef struct{u8 iface,proto,ep,interval,dci;u16 mps;}hid_ep_t;
-    hid_ep_t hid[8];int hid_count=0,boot=0;u8 iface=0,proto=0;
+    typedef struct{u8 iface,proto,ep,interval,dci,type;u16 mps;}hid_ep_t;
+    hid_ep_t hid[8];int hid_count=0,is_hid=0;u8 iface=0,proto=0;
     for(int p=0;p+2<=got;){u8 len=descriptor[p],type=descriptor[p+1];if(len<2||p+len>got)break;
-        if(type==4&&len>=9){boot=descriptor[p+5]==3&&descriptor[p+6]==1&&(descriptor[p+7]==1||descriptor[p+7]==2);iface=descriptor[p+2];proto=descriptor[p+7];}
-        else if(type==5&&len>=7&&boot&&(descriptor[p+2]&0x80)&&(descriptor[p+3]&3)==3&&hid_count<8){
+        if(type==4&&len>=9){is_hid=descriptor[p+5]==3;iface=descriptor[p+2];proto=descriptor[p+7];}
+        else if(type==5&&len>=7&&is_hid&&(descriptor[p+2]&0x80)&&(descriptor[p+3]&3)==3&&hid_count<8){
             u8 ep=descriptor[p+2],dci=(u8)(((ep&15u)*2u)+1u);u16 raw=(u16)descriptor[p+4]|((u16)descriptor[p+5]<<8);
             u16 packet=(u16)((raw&0x7ffu)*(1u+((raw>>11)&3u)));
-            if(dci<32&&packet){hid[hid_count].iface=iface;hid[hid_count].proto=proto;hid[hid_count].ep=ep;hid[hid_count].interval=descriptor[p+6];hid[hid_count].dci=dci;hid[hid_count].mps=packet;hid_count++;}}
+            if(dci<32&&packet){hid[hid_count].iface=iface;hid[hid_count].proto=proto;hid[hid_count].ep=ep;hid[hid_count].interval=descriptor[p+6];hid[hid_count].dci=dci;hid[hid_count].mps=packet;
+                hid[hid_count].type=proto==1?ASTRA_USB_REPORT_KEYBOARD:(proto==2?ASTRA_USB_REPORT_MOUSE:ASTRA_USB_REPORT_GAMEPAD);hid_count++;}}
         p+=len;}
     if(!hid_count){xdebug=1800+port;return 0;}
     if(!set_configuration(slot,descriptor[5])){xdebug=2000+port;return 0;}
@@ -148,9 +164,10 @@ static int configure_hid(u8 slot,u8 port,u8 speed){
     ictx(slot,1)[0]=(ictx(slot,1)[0]&0x07FFFFFFu)|((u32)max_dci<<27);
     if(!command((u32)input_ctx[slot],0,(12u<<10)|((u32)slot<<24),0)){if(xdebug>=0)xdebug=1900+port;return 0;}
     for(int n=0;n<hid_count;n++){
-        u8 dci=hid[n].dci;usb_dev_t*d=&devices[slot][dci];set_boot_protocol(slot,hid[n].iface);set_idle(slot,hid[n].iface);
+        u8 dci=hid[n].dci;usb_dev_t*d=&devices[slot][dci];
+        if(hid[n].proto==1||hid[n].proto==2){set_boot_protocol(slot,hid[n].iface);set_idle(slot,hid[n].iface);}
         d->used=1;d->slot=slot;d->port=port;d->speed=speed;d->protocol=hid[n].proto;d->interface=hid[n].iface;d->dci=dci;d->max_packet=(u8)(hid[n].mps>64?64:hid[n].mps);
-        if(d->protocol==1)keyboard_count++;else mouse_count++;
+        d->type=hid[n].type;if(d->type==ASTRA_USB_REPORT_KEYBOARD)keyboard_count++;else if(d->type==ASTRA_USB_REPORT_MOUSE)mouse_count++;else gamepad_count++;
         zero(report_data[slot][dci],64);
         ring_push(transfer_ring[slot][dci],&transfer_i[slot][dci],&transfer_cycle[slot][dci],(u32)report_data[slot][dci],0,d->max_packet,(1u<<10)|(1u<<5));
         barrier();w32(xdoor,(u32)slot*4u,dci);}
@@ -174,6 +191,9 @@ static int enumerate_port(u8 port){
     u32*ep0=ictx(slot,2);u16 mps=speed>=4?512:(speed==3?64:8);
     ep0[1]=(3u<<1)|(4u<<3)|((u32)mps<<16);ep0[2]=(u32)transfer_ring[slot][1]|1u;ep0[4]=8;
     if(!command((u32)input_ctx[slot],0,(11u<<10)|((u32)slot<<24),0))return 0;
+    /* Allow the device to recover after the controller issues SET_ADDRESS
+     * as part of Address Device before starting endpoint-zero traffic. */
+    delay_us(20000);
     return configure_hid(slot,port,speed);}
 
 static void legacy_handoff(u32 hcc){
@@ -192,18 +212,35 @@ int astra_xhci_init(unsigned int mmio){
     w32(xop,0,r32(xop,0)|(1u<<1));for(u32 t=0;t<3000000u;t++)if(!(r32(xop,0)&(1u<<1)))break;
     if(r32(xop,0)&(1u<<1)){xdebug=-2;return 0;}for(u32 t=0;t<3000000u;t++)if(!(r32(xop,4)&(1u<<11)))break;
     if(!(r32(xop,8)&1u)){xdebug=-3;return 0;}xdebug=4;
-    zero(dcbaa,sizeof(dcbaa));zero(devices,sizeof(devices));keyboard_count=mouse_count=0;
-    u32 scratch=(((hcs2>>27)&31u)<<5)|((hcs2>>21)&31u);if(scratch>32)return 0;
+    zero(dcbaa,sizeof(dcbaa));zero(devices,sizeof(devices));keyboard_count=mouse_count=gamepad_count=0;
+    u32 scratch=(((hcs2>>21)&31u)<<5)|((hcs2>>27)&31u);if(scratch>32)return 0;
     if(scratch){for(u32 i=0;i<scratch;i++){scratch_ptrs[i].lo=(u32)scratch_pages[i];scratch_ptrs[i].hi=0;}dcbaa[0].lo=(u32)scratch_ptrs;dcbaa[0].hi=0;}
     ring_init(command_ring,&xcmd_i,&xcmd_cycle);zero(event_ring,sizeof(event_ring));xevent_i=0;xevent_cycle=1;
     event_erst.p0=(u32)event_ring;event_erst.p1=0;event_erst.size=XHCI_EVENTS;event_erst.reserved=0;
     w64(xop,0x30,dcbaa);w32(xop,0x18,(u32)command_ring|1u);w32(xop,0x1C,0);
     w32(xrun+0x20,8,1);w64(xrun+0x20,0x10,&event_erst);w64(xrun+0x20,0x18,event_ring);
     u32 maxslots=hcs1&255u;if(maxslots>XHCI_SLOTS-1)maxslots=XHCI_SLOTS-1;w32(xop,0x38,maxslots);
-    w32(xop,0,r32(xop,0)|1u);for(u32 t=0;t<1000000u;t++)if(!(r32(xop,4)&1u))break;if(r32(xop,4)&1u){xdebug=-5;return 0;}delay_us(5000);xdebug=5;
-    for(u32 p=1;p<=xports&&(keyboard_count==0||mouse_count==0);p++){
-        if(r32(xop,0x400u+(p-1u)*16u)&1u)enumerate_port((u8)p);}
-    return keyboard_count||mouse_count;}
+    w32(xop,0,r32(xop,0)|1u);for(u32 t=0;t<1000000u;t++)if(!(r32(xop,4)&1u))break;if(r32(xop,4)&1u){xdebug=-5;return 0;}xdebug=5;
+    /* Controllers with per-port power control may report CCS clear until PP
+     * is enabled. Power every port before testing for a connected device. */
+    if(xppc)for(u32 p=1;p<=xports;p++){
+        volatile u8*reg=xop+0x400u+(p-1u)*16u;u32 v=r32(reg,0);
+        if(!(v&(1u<<9)))w32(reg,0,(v&~0x00FE0000u)|(1u<<9));}
+    /* Real controllers and wireless receivers can take substantially longer
+     * than QEMU to expose CCS after reset. Allow 100 ms for power recovery,
+     * then discover newly visible ports for another 500 ms. */
+    delay_us(100000);u8 attempted[256];zero(attempted,sizeof(attempted));
+    for(u32 round=0;round<20;round++){
+        for(u32 p=1;p<=xports;p++){
+            if(!attempted[p]&&(r32(xop,0x400u+(p-1u)*16u)&1u)){
+                attempted[p]=1;enumerate_port((u8)p);}}
+        if(round<19)delay_us(10000);}
+    if(keyboard_count||mouse_count||gamepad_count)return 1;
+    /* The PCI scan may try another xHC. Halt this controller before the next
+     * one reuses the shared command/event rings and DCBAA storage. */
+    w32(xop,0,r32(xop,0)&~1u);
+    for(u32 t=0;t<1000000u;t++)if(r32(xop,4)&1u)break;
+    return 0;}
 
 int astra_xhci_poll(astra_usb_report_t*report){
     if(!report||!xbase)return 0;trb_t e;
@@ -211,10 +248,11 @@ int astra_xhci_poll(astra_usb_report_t*report){
         if(((e.control>>10)&63u)!=32)continue;u8 slot=(u8)(e.control>>24),dci=(u8)(e.control>>16),cc=(u8)(e.status>>24);
         if(slot>=XHCI_SLOTS||dci>=32||!devices[slot][dci].used)continue;
         usb_dev_t*d=&devices[slot][dci];u32 residual=e.status&0xFFFFFFu;u32 len=d->max_packet>residual?d->max_packet-residual:0;
-        if((cc==1||cc==13)&&len){report->type=d->protocol==1?ASTRA_USB_REPORT_KEYBOARD:ASTRA_USB_REPORT_MOUSE;report->length=(u8)(len>64?64:len);copy(report->data,report_data[slot][dci],report->length);}
+        if((cc==1||cc==13)&&len){report->type=d->type;report->length=(u8)(len>64?64:len);copy(report->data,report_data[slot][dci],report->length);}
         zero(report_data[slot][dci],64);ring_push(transfer_ring[slot][dci],&transfer_i[slot][dci],&transfer_cycle[slot][dci],(u32)report_data[slot][dci],0,d->max_packet,(1u<<10)|(1u<<5));barrier();w32(xdoor,(u32)slot*4u,dci);
         if((cc==1||cc==13)&&len)return 1;}
     return 0;}
 int astra_xhci_keyboard_ready(void){return keyboard_count>0;}
 int astra_xhci_mouse_ready(void){return mouse_count>0;}
+int astra_xhci_gamepad_ready(void){return gamepad_count>0;}
 int astra_xhci_debug_code(void){return xdebug;}

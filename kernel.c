@@ -119,6 +119,7 @@ static inline unsigned int hl(unsigned int v){return((v&0xFF)<<24)|((v>>8&0xFF)<
 #define MODE_SYSTEM   3
 #define MODE_BROWSER  4
 #define MODE_NANO     5
+#define MODE_ORIZON   6
 
 #define YIPYAP_URL "https://app.yip-yap.app/"
 
@@ -131,6 +132,7 @@ static unsigned char backbuf[BB_W*BB_H*4];
 static unsigned char*fb_real;
 static unsigned int fb_w,fb_h,fb_pitch,fb_bpp;
 static unsigned char fb_rpos=16,fb_gpos=8,fb_bpos=0;
+static int fb_bars_cleared=0;
 static unsigned char*dt; static unsigned int dp,dw,dh;
 
 static inline unsigned int RGB(unsigned char r,unsigned char g,unsigned char b)
@@ -146,6 +148,9 @@ static void rr(int x,int y,int w,int h,int r,unsigned int c){
     for(int yy=0;yy<r;yy++)for(int xx=0;xx<r;xx++){
         int dx=r-xx,dy=r-yy;if(dx*dx+dy*dy<=r*r){pp(x+xx,y+yy,c);pp(x+w-1-xx,y+yy,c);pp(x+xx,y+h-1-yy,c);pp(x+w-1-xx,y+h-1-yy,c);}}}
 static void cls(unsigned int c){fr(0,0,BB_W,BB_H,c);}
+static void fb_black(unsigned char*dst,unsigned int pixels){
+    volatile unsigned int*p=(volatile unsigned int*)dst;
+    while(pixels--)*p++=0;}
 static void blit(void){
     if(fb_pitch==BB_W*4&&fb_h==BB_H){mcpy(fb_real,backbuf,BB_W*BB_H*4);return;}
     /* Drive widescreen panels at their native mode while preserving Astra's
@@ -154,13 +159,26 @@ static void blit(void){
     unsigned int target_w=fb_w,target_h=(fb_w*BB_H)/BB_W;
     if(target_h>fb_h){target_h=fb_h;target_w=(fb_h*BB_W)/BB_H;}
     unsigned int ox=(fb_w-target_w)/2,oy=(fb_h-target_h)/2;
-    for(unsigned int y=0;y<fb_h;y++)mset(fb_real+y*fb_pitch,0,fb_w*4);
+    /* Never clear the whole physical framebuffer before repainting it.  GOP
+     * memory is commonly uncached on real PCs; the old clear-then-scale path
+     * exposed a visible black wipe which QEMU's fast virtual display hid. */
     for(unsigned int y=0;y<target_h;y++){
         unsigned int sy=(y*BB_H)/target_h;
-        unsigned char*dst=fb_real+(y+oy)*fb_pitch+ox*4;
+        volatile unsigned int*dst=(volatile unsigned int*)(fb_real+(y+oy)*fb_pitch+ox*4);
+        const unsigned int*src=(const unsigned int*)(backbuf+sy*BB_W*4);
+        unsigned int sx=0,step=0;
         for(unsigned int x=0;x<target_w;x++){
-            unsigned int sx=(x*BB_W)/target_w;
-            mcpy(dst+x*4,backbuf+(sy*BB_W+sx)*4,4);}}}
+            dst[x]=src[sx];step+=BB_W;
+            if(step>=target_w){step-=target_w;sx++;}}}
+    /* The letterbox area is static, so clear it once and only after the new
+     * desktop is already present. */
+    if(!fb_bars_cleared){
+        for(unsigned int y=0;y<oy;y++)fb_black(fb_real+y*fb_pitch,fb_w);
+        for(unsigned int y=oy+target_h;y<fb_h;y++)fb_black(fb_real+y*fb_pitch,fb_w);
+        for(unsigned int y=oy;y<oy+target_h;y++){
+            unsigned char*row=fb_real+y*fb_pitch;
+            fb_black(row,ox);fb_black(row+(ox+target_w)*4,fb_w-ox-target_w);}
+        fb_bars_cleared=1;}}
 
 /* =========================================================================
  * Font 5x7
@@ -271,7 +289,13 @@ static void vgafail(void){
  * ========================================================================= */
 static unsigned int ram_mb=0;
 static unsigned int ram_installed_mb=0;
+#ifdef ASTRA_ORIZON_MODE
+static int cur_mode=MODE_ORIZON;
+#else
 static int cur_mode=MODE_HOME;
+#endif
+static char orizon_notice[64]="SELECT A WORLD GATE";
+static float orizon_player_x=0.0f,orizon_player_z=5.0f;
 static int mx=320,my=240,mleft=0;
 static int shift=0,ctrl=0;
 static int blink_t=0,blink=1;
@@ -279,9 +303,11 @@ static char net_status[64];
 static unsigned int my_ip=0,gw_ip=0,dns_ip=0,subnet=0;
 static unsigned int uptime_secs=0;
 static int ps2_mouse_ok=0;
+static int ps2_keyboard_ok=0;
 static int vmmouse_ok=0;
 static int usb_keyboard_ok=0;
 static int usb_mouse_ok=0;
+static int usb_gamepad_ok=0;
 static char input_status[64]="Starting input";
 
 /* =========================================================================
@@ -1619,6 +1645,7 @@ static void term_run(void){
     if(seq(term_cmd,"browser")){g_switch_mode=MODE_BROWSER;term_clen=0;term_cpos=0;return;}
     if(seq(term_cmd,"yip-yap")||seq(term_cmd,"messages")){open_browser_url(YIPYAP_URL);term_clen=0;term_cpos=0;return;}
     if(seq(term_cmd,"home")){g_switch_mode=MODE_HOME;term_clen=0;term_cpos=0;return;}
+    if(seq(term_cmd,"orizon")){g_switch_mode=MODE_ORIZON;term_clen=0;term_cpos=0;return;}
 
     /* Find pipe */
     int pipe_pos=-1;
@@ -2357,7 +2384,24 @@ static unsigned int pci_r32(unsigned char bus,unsigned char dev,unsigned char fn
 static void pci_w32(unsigned char bus,unsigned char dev,unsigned char fn,unsigned char reg,unsigned int v){
     outl(PCI_ADDR,0x80000000|((unsigned int)bus<<16)|((unsigned int)dev<<11)|((unsigned int)fn<<8)|(reg&0xFC));outl(PCI_DATA,v);}
 static void pci_enable(unsigned char bus,unsigned char dev,unsigned char fn){
-    unsigned int c=pci_r32(bus,dev,fn,4);pci_w32(bus,dev,fn,4,c|7);}
+    /* UEFI may leave an unused controller in PCI D3hot. MMIO can still look
+     * partly alive there while the USB PHY and its port connection bits stay
+     * off, which previously surfaced as xHCI debug 5 on AMD systems. Walk the
+     * standard capability list and put the function into D0 first. */
+    unsigned int cs=pci_r32(bus,dev,fn,4);
+    if(cs&(1u<<20)){
+        unsigned int cap=pci_r32(bus,dev,fn,0x34)&0xFCu;
+        for(int guard=0;cap>=0x40u&&guard<48;guard++){
+            unsigned int head=pci_r32(bus,dev,fn,(unsigned char)cap);
+            if((head&0xFFu)==1u){
+                unsigned int pm=pci_r32(bus,dev,fn,(unsigned char)(cap+4u));
+                if(pm&3u){pci_w32(bus,dev,fn,(unsigned char)(cap+4u),pm&~0x8003u);
+                    for(unsigned int wait=0;wait<10000u;wait++)io_wait();}
+                break;}
+            unsigned int next=(head>>8)&0xFCu;if(!next||next==cap)break;cap=next;}}
+    /* Write zeroes to the status half (write-one-to-clear) while enabling
+     * memory decoding and bus mastering in the command half. */
+    cs=pci_r32(bus,dev,fn,4);pci_w32(bus,dev,fn,4,(cs&0xFFFFu)|6u);}
 
 static int pci_scan_xhci(void){
     for(unsigned int bus=0;bus<256;bus++)for(unsigned int dev=0;dev<32;dev++)for(unsigned int fn=0;fn<8;fn++){
@@ -2365,9 +2409,19 @@ static int pci_scan_xhci(void){
         if(vd==0xFFFFFFFFu)continue;
         unsigned int class_code=pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,8)>>8;
         if(class_code!=0x0C0330u)continue;
+        /* Intel chipsets before the fully-xHCI era can leave their USB 2/3
+         * ports routed to EHCI or firmware. Route implemented ports to xHCI
+         * before reset so USB input survives ExitBootServices. */
+        if((unsigned short)vd==0x8086){
+            unsigned int usb2=pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0xD4);
+            unsigned int usb3=pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0xDC);
+            if(usb2&&usb2!=0xFFFFFFFFu)pci_w32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0xD0,usb2);
+            if(usb3&&usb3!=0xFFFFFFFFu)pci_w32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0xD8,usb3);}
         unsigned int bar=pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0x10);
         if(bar&1u)continue;
-        if((bar&6u)==4u&&pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0x14)!=0)continue;
+        if((bar&6u)==4u&&pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0x14)!=0){
+            serial_puts("astra: xHCI BAR is above 4GiB\n");continue;}
+        serial_puts("astra: xHCI at PCI ");serial_putn(bus);serial_putc(':');serial_putn(dev);serial_putc('.');serial_putn(fn);serial_puts("\n");
         pci_enable((unsigned char)bus,(unsigned char)dev,(unsigned char)fn);
         if(astra_xhci_init(bar&~0xFu))return 1;}
     return 0;}
@@ -3458,6 +3512,74 @@ static void draw_dock(void){
 static int inside(int ax,int ay,int x,int y,int w,int h){return ax>=x&&ax<x+w&&ay>=y&&ay<y+h;}
 
 /* ---- Draw screens ---- */
+typedef struct{float x,y,z;}orizon_v3;
+typedef struct{int x,y,ok;}orizon_p2;
+typedef struct{float x,y,z,sx,sy,sz,depth;unsigned int color;}orizon_block;
+#define ORIZON_BLOCK_MAX 900
+static orizon_block orizon_blocks[ORIZON_BLOCK_MAX];static int orizon_block_count=0;
+
+static orizon_p2 orizon_project(orizon_v3 p){
+    float camera_z=orizon_player_z+11.0f,depth=camera_z-p.z;
+    orizon_p2 o={0,0,0};if(depth<0.55f)return o;
+    o.x=320+(int)((p.x-orizon_player_x)*270.0f/depth);
+    o.y=164+(int)((6.0f-p.y)*220.0f/depth);o.ok=1;return o;}
+static int orizon_edge(int ax,int ay,int bx,int by,int px,int py){return(px-ax)*(by-ay)-(py-ay)*(bx-ax);}
+static void orizon_triangle(orizon_p2 a,orizon_p2 b,orizon_p2 c,unsigned int color){
+    if(!a.ok||!b.ok||!c.ok)return;int minx=a.x,miny=a.y,maxx=a.x,maxy=a.y;
+    if(b.x<minx)minx=b.x;if(c.x<minx)minx=c.x;if(b.y<miny)miny=b.y;if(c.y<miny)miny=c.y;
+    if(b.x>maxx)maxx=b.x;if(c.x>maxx)maxx=c.x;if(b.y>maxy)maxy=b.y;if(c.y>maxy)maxy=c.y;
+    if(minx<0)minx=0;if(miny<88)miny=88;if(maxx>=BB_W)maxx=BB_W-1;if(maxy>=BB_H-42)maxy=BB_H-43;
+    int area=orizon_edge(a.x,a.y,b.x,b.y,c.x,c.y);if(!area)return;
+    for(int y=miny;y<=maxy;y++)for(int x=minx;x<=maxx;x++){
+        int e0=orizon_edge(a.x,a.y,b.x,b.y,x,y),e1=orizon_edge(b.x,b.y,c.x,c.y,x,y),e2=orizon_edge(c.x,c.y,a.x,a.y,x,y);
+        if((e0>=0&&e1>=0&&e2>=0)||(e0<=0&&e1<=0&&e2<=0))pp(x,y,color);}}
+static void orizon_quad(orizon_v3 a,orizon_v3 b,orizon_v3 c,orizon_v3 d,unsigned int color){
+    orizon_p2 aa=orizon_project(a),bb=orizon_project(b),cc=orizon_project(c),dd=orizon_project(d);
+    orizon_triangle(aa,bb,cc,color);orizon_triangle(aa,cc,dd,color);}
+static void orizon_add_block(float x,float y,float z,float sx,float sy,float sz,unsigned int color){
+    if(orizon_block_count>=ORIZON_BLOCK_MAX)return;orizon_block*b=&orizon_blocks[orizon_block_count++];
+    b->x=x;b->y=y;b->z=z;b->sx=sx;b->sy=sy;b->sz=sz;b->color=color;b->depth=(orizon_player_z+11.0f)-z;}
+static void orizon_draw_block(const orizon_block*b){
+    float x0=b->x-b->sx*.5f,x1=b->x+b->sx*.5f,y0=b->y,y1=b->y+b->sy,z0=b->z-b->sz*.5f,z1=b->z+b->sz*.5f;
+    orizon_quad((orizon_v3){x0,y1,z0},(orizon_v3){x1,y1,z0},(orizon_v3){x1,y1,z1},(orizon_v3){x0,y1,z1},b->color);
+    orizon_quad((orizon_v3){x0,y0,z1},(orizon_v3){x1,y0,z1},(orizon_v3){x1,y1,z1},(orizon_v3){x0,y1,z1},b->color);
+    orizon_quad((orizon_v3){x0,y0,z0},(orizon_v3){x0,y0,z1},(orizon_v3){x0,y1,z1},(orizon_v3){x0,y1,z0},b->color);
+    orizon_quad((orizon_v3){x1,y0,z1},(orizon_v3){x1,y0,z0},(orizon_v3){x1,y1,z0},(orizon_v3){x1,y1,z1},b->color);}
+static void orizon_sort_blocks(void){
+    for(int i=1;i<orizon_block_count;i++){orizon_block key=orizon_blocks[i];int j=i-1;
+        while(j>=0&&orizon_blocks[j].depth<key.depth){orizon_blocks[j+1]=orizon_blocks[j];j--;}orizon_blocks[j+1]=key;}}
+static void orizon_portal(float x,float z,unsigned int color){
+    orizon_add_block(x-1.6f,0,z,.45f,4.0f,.55f,RGB(66,72,122));
+    orizon_add_block(x+1.6f,0,z,.45f,4.0f,.55f,RGB(66,72,122));
+    orizon_add_block(x,3.55f,z,3.65f,.45f,.55f,RGB(88,78,150));
+    orizon_add_block(x,0.12f,z-.05f,2.65f,3.15f,.12f,color);}
+static void orizon_build_scene(void){
+    orizon_block_count=0;
+    for(int z=-17;z<=10;z++)for(int x=-12;x<=12;x++)
+        orizon_add_block((float)x,-.14f,(float)z,.94f,.12f,.94f,((x+z)&1)?RGB(24,38,68):RGB(30,48,82));
+    orizon_portal(-5.0f,-12.0f,RGB(45,190,255));orizon_portal(5.0f,-12.0f,RGB(245,70,165));
+    orizon_add_block(0,0,-3.5f,3.4f,.35f,3.4f,RGB(42,82,120));
+    orizon_add_block(0,.35f,-3.5f,1.2f,1.25f,1.2f,RGB(45,185,218));
+    orizon_add_block(0,1.6f,-3.5f,.38f,2.2f,.38f,RGB(125,240,255));
+    for(int side=-1;side<=1;side+=2)for(int z=-8;z<=6;z+=5){
+        orizon_add_block(side*9.5f,0,(float)z,1.8f,.45f,1.8f,RGB(45,105,88));
+        orizon_add_block(side*9.5f,.45f,(float)z,.55f,1.2f,.55f,RGB(78,170,108));
+        orizon_add_block(side*9.5f,1.55f,(float)z,1.4f,1.25f,1.4f,RGB(58,150,98));}
+    orizon_add_block(orizon_player_x,0,orizon_player_z,.75f,.8f,.75f,RGB(100,250,185));
+    orizon_add_block(orizon_player_x,.8f,orizon_player_z,.48f,.42f,.48f,RGB(185,250,255));}
+static void draw_orizon(void){
+    cls(RGB(4,7,20));for(int y=88;y<BB_H-42;y++)fr(0,y,BB_W,1,RGB(5+y/48,8+y/55,22+y/28));
+    orizon_build_scene();orizon_sort_blocks();for(int i=0;i<orizon_block_count;i++)orizon_draw_block(&orizon_blocks[i]);
+    fr(0,0,BB_W,88,RGB(6,11,27));fr(0,87,BB_W,1,RGB(55,155,205));
+    dtxt(24,18,"ORIZON",RGB(120,238,255),4);dtxt(26,58,"NATIVE 3D GATEWAY // ASTRA KERNEL",RGB(165,195,225),1);
+    rr(474,18,140,28,7,my_ip?RGB(24,118,86):RGB(105,74,30));dtxt(486,28,my_ip?"NETWORK ONLINE":"NETWORK STARTING",RGB(235,245,255),1);
+    int maze_dx=(int)(orizon_player_x+5.0f),race_dx=(int)(orizon_player_x-5.0f);float dz=orizon_player_z+11.0f;
+    if((float)(maze_dx*maze_dx)+dz*dz<8.0f)scpy(orizon_notice,"ENTER: OPEN NEON MAZE",64);
+    else if((float)(race_dx*race_dx)+dz*dz<8.0f)scpy(orizon_notice,"ENTER: OPEN VELOCITY",64);
+    else scpy(orizon_notice,"WASD: WALK   CAMERA FOLLOWS YOU",64);
+    fr(0,BB_H-42,BB_W,42,RGB(6,11,27));int nw=slen(orizon_notice)*6;dtxt((BB_W-nw)/2,BB_H-30,orizon_notice,RGB(205,230,250),1);
+    dtxt(12,BB_H-14,"ESC: ASTRA TOOLS",RGB(130,165,198),1);dtxt(472,BB_H-14,input_status,RGB(105,225,175),1);}
+
 static void draw_home(void){
     unsigned int accent=sec_accent();cls(RGB(20,22,31));
     for(int y=38;y<BB_H-56;y++)fr(0,y,BB_W,1,RGB(20+y/28,22+y/35,35+y/18));
@@ -3643,6 +3765,7 @@ static void redraw(void){
     case MODE_SYSTEM:   draw_system();  break;
     case MODE_BROWSER:  draw_browser(); break;
     case MODE_NANO:     draw_nano();    break;
+    case MODE_ORIZON:   draw_orizon();  break;
     default:            draw_home();    break;}
     cdraw(mx,my);blit();}
 
@@ -3684,6 +3807,14 @@ static void files_click(void){
             return;}}
     dock_click();}
 static void home_click(void){if(inside(mx,my,37,126,82,92)){switch_mode(MODE_TERMINAL);return;}if(inside(mx,my,143,126,82,92)){switch_mode(MODE_FILES);return;}if(inside(mx,my,249,126,82,92)){switch_mode(MODE_SYSTEM);return;}if(inside(mx,my,355,126,82,92)){switch_mode(MODE_BROWSER);return;}if(inside(mx,my,479,126,82,92)){open_browser_url(YIPYAP_URL);return;}dock_click();}
+static void orizon_open_selected(void){
+    float mdx=orizon_player_x+5.0f,rdx=orizon_player_x-5.0f,dz=orizon_player_z+12.0f;
+    if(mdx*mdx+dz*dz<8.0f)scpy(orizon_notice,"NEON MAZE NATIVE WORLD PORT IS NEXT",64);
+    else if(rdx*rdx+dz*dz<8.0f)scpy(orizon_notice,"VELOCITY NATIVE WORLD PORT IS NEXT",64);
+    else scpy(orizon_notice,"MOVE CLOSER TO A WORLD GATE",64);}
+static void orizon_click(void){
+    if(mx<BB_W/2)orizon_player_x-=.7f;else orizon_player_x+=.7f;
+    if(my<BB_H/2)orizon_player_z-=.7f;else orizon_player_z+=.7f;}
 static void browser_click(void){
     if(web_alert[0]){web_alert[0]=0;return;}
     if(inside(mx,my,38,8,BB_W-80,28)){web_focus=-1;web_remote_edit=-1;return;}
@@ -3691,7 +3822,8 @@ static void browser_click(void){
     dock_click();}
 static void mouse_button(int left){
     if(left&&!mleft){
-        if(cur_mode==MODE_HOME)home_click();
+        if(cur_mode==MODE_ORIZON)orizon_click();
+        else if(cur_mode==MODE_HOME)home_click();
         else if(cur_mode!=MODE_BROWSER&&inside(mx,my,0,0,120,38))switch_mode(MODE_HOME);
         else if(cur_mode==MODE_BROWSER){if(inside(mx,my,4,6,28,30))switch_mode(MODE_HOME);else if(inside(mx,my,BB_W-38,8,28,28))browser_navigate();else browser_click();}
         else if(cur_mode==MODE_FILES)files_click();
@@ -3714,10 +3846,21 @@ static void files_key(unsigned char sc){
  * ========================================================================= */
 static int mww(void){for(int i=0;i<200000;i++)if(!(inb(0x64)&2))return 1;return 0;}
 static int mwr(void){for(int i=0;i<200000;i++)if(inb(0x64)&1)return 1;return 0;}
+static int mread(unsigned char*v);
+static void ps2_flush(void){for(int i=0;i<256&&(inb(0x64)&1);i++)(void)inb(0x60);}
+static int keyboard_init(void){
+    unsigned char ack=0;
+    if(inb(0x64)==0xFF)return 0;
+    if(!mww())return 0;outb(0x64,0xAE);ps2_flush();
+    /* Some UEFI firmware leaves a real 8042 keyboard disabled when boot
+     * services end. Reset its defaults and explicitly enable scanning. */
+    if(!mww())return 0;outb(0x60,0xF6);if(!mread(&ack)||ack!=0xFA)return 0;
+    if(!mww())return 0;outb(0x60,0xF4);if(!mread(&ack)||ack!=0xFA)return 0;
+    return 1;}
 static int mwrite(unsigned char v){if(!mww())return 0;outb(0x64,0xD4);if(!mww())return 0;outb(0x60,v);return 1;}
 static int mread(unsigned char*v){if(!mwr())return 0;*v=inb(0x60);return 1;}
 static int mouse_init(void){
-    unsigned char s=0,ack=0;if(!mww())return 0;outb(0x64,0xA8);if(!mww())return 0;outb(0x64,0x20);if(!mread(&s))return 0;s|=2;
+    unsigned char s=0,ack=0;ps2_flush();if(!mww())return 0;outb(0x64,0xA8);if(!mww())return 0;outb(0x64,0x20);if(!mread(&s))return 0;s|=2;
     if(!mww())return 0;
     outb(0x64,0x60);
     if(!mww())return 0;
@@ -3800,6 +3943,17 @@ static void dispatch_key(unsigned char data){
     else if(cur_mode==MODE_BROWSER)browser_key(data);
     else if(cur_mode==MODE_FILES)files_key(data);
     else if(cur_mode==MODE_NANO)nano_key(data);
+    else if(cur_mode==MODE_ORIZON){
+        static int orizon_ext=0;if(data==0xE0){orizon_ext=1;return;}int was_ext=orizon_ext;orizon_ext=0;
+        if(data&0x80)return;
+        if(data==0x01){switch_mode(MODE_HOME);return;}
+        if((was_ext&&data==0x4B)||data==0x1E)orizon_player_x-=.7f;
+        else if((was_ext&&data==0x4D)||data==0x20)orizon_player_x+=.7f;
+        else if((was_ext&&data==0x48)||data==0x11)orizon_player_z-=.7f;
+        else if((was_ext&&data==0x50)||data==0x1F)orizon_player_z+=.7f;
+        else if(data==0x1C||data==0x12)orizon_open_selected();
+        if(orizon_player_x<-11.0f)orizon_player_x=-11.0f;if(orizon_player_x>11.0f)orizon_player_x=11.0f;
+        if(orizon_player_z<-14.0f)orizon_player_z=-14.0f;if(orizon_player_z>8.0f)orizon_player_z=8.0f;}
     else{
         if(data==0x2A||data==0x36)shift=1;
         else if(data==0xAA||data==0xB6)shift=0;
@@ -3823,7 +3977,49 @@ static unsigned char hid_to_set1(unsigned char usage,int*extended){
     if(usage==81){*extended=1;return 0x50;}if(usage==82){*extended=1;return 0x48;}return 0;}
 static int hid_report_has(const unsigned char*r,unsigned char usage){for(int i=2;i<8;i++)if(r[i]==usage)return 1;return 0;}
 static int handle_usb_report(const astra_usb_report_t*r){
-    static unsigned char old_keys[8],old_mod=0;static int keyboard_logged=0,mouse_logged=0;
+    static unsigned char old_keys[8],old_mod=0;static unsigned int old_pad_buttons=0;static int keyboard_logged=0,mouse_logged=0,gamepad_logged=0,pad_tick=0;
+    static int touch_active=0,touch_x=0,touch_y=0;
+    if(r->type==ASTRA_USB_REPORT_GAMEPAD&&r->length>=10){
+        if(!gamepad_logged){serial_puts("astra: USB gamepad report received\n");gamepad_logged=1;}
+        /* Sony DualSense wired USB input report 0x01. Axes are bytes 1/2,
+         * the D-pad and face buttons are byte 8. Non-Sony HID pads with a
+         * compatible report layout also work through this path. */
+        int base=r->data[0]==0x01?1:0;int lx=r->data[base],ly=r->data[base+1],rx=r->data[base+2],ry=r->data[base+3];
+        unsigned char face=r->data[base+7],dpad=face&15u;
+        unsigned int buttons=(unsigned int)(face&0xF0u)|((unsigned int)r->data[base+8]<<8)|((unsigned int)r->data[base+9]<<16);
+        /* DualSense touch point zero starts at USB bytes 33..36. Convert its
+         * 1920x1080 absolute coordinates into relative pointer movement so
+         * lifting and placing a finger elsewhere never makes the cursor jump. */
+        if(base==1&&r->length>=37){
+            int active=(r->data[33]&0x80u)==0;
+            int tx=(int)r->data[34]|(((int)r->data[35]&15)<<8);
+            int ty=((int)r->data[35]>>4)|((int)r->data[36]<<4);
+            if(active&&touch_active){mx+=(tx-touch_x)/3;my+=(ty-touch_y)/3;
+                if(mx<0)mx=0;if(mx>=BB_W)mx=BB_W-1;if(my<0)my=0;if(my>=BB_H)my=BB_H-1;}
+            touch_active=active;touch_x=tx;touch_y=ty;}
+        if((++pad_tick%2)==0){
+            if(cur_mode==MODE_ORIZON){
+                /* Either stick can move the avatar. DualSense centres near
+                 * 128; the wider 104..152 dead zone avoids controller drift. */
+                float move_x=0.0f,move_z=0.0f;
+                if(lx<104)move_x-=.14f;else if(lx>152)move_x+=.14f;
+                if(rx<104)move_x-=.14f;else if(rx>152)move_x+=.14f;
+                if(ly<104)move_z-=.14f;else if(ly>152)move_z+=.14f;
+                if(ry<104)move_z-=.14f;else if(ry>152)move_z+=.14f;
+                orizon_player_x+=move_x;orizon_player_z+=move_z;
+                if(orizon_player_x<-11.0f)orizon_player_x=-11.0f;if(orizon_player_x>11.0f)orizon_player_x=11.0f;
+                if(orizon_player_z<-14.0f)orizon_player_z=-14.0f;if(orizon_player_z>8.0f)orizon_player_z=8.0f;}
+            if(dpad==6)dispatch_key(0xE0),dispatch_key(0x4B);else if(dpad==2)dispatch_key(0xE0),dispatch_key(0x4D);
+            else if(dpad==0)dispatch_key(0xE0),dispatch_key(0x48);else if(dpad==4)dispatch_key(0xE0),dispatch_key(0x50);}
+        if((buttons&0x20u)&&!(old_pad_buttons&0x20u))dispatch_key(0x1C); /* Cross = Enter */
+        if((buttons&0x40u)&&!(old_pad_buttons&0x40u))dispatch_key(0x01); /* Circle = Escape */
+        if((buttons&0x10u)&&!(old_pad_buttons&0x10u))dispatch_key(0x12); /* Square = E */
+        if((buttons&0x80u)&&!(old_pad_buttons&0x80u)){orizon_player_x=0.0f;orizon_player_z=5.0f;} /* Triangle = recenter */
+        if((buttons&0x200u)&&!(old_pad_buttons&0x200u))dispatch_key(0x1C); /* R1 = Enter */
+        if((buttons&0x10000u)&&!(old_pad_buttons&0x10000u))switch_mode(MODE_ORIZON); /* PS logo = hub */
+        if((buttons&0x20000u)&&!(old_pad_buttons&0x20000u)){mouse_button(1);mouse_button(0);} /* Touchpad click */
+        if((buttons&0x2000u)&&!(old_pad_buttons&0x2000u))switch_mode(MODE_HOME); /* Options = Astra tools */
+        old_pad_buttons=buttons;return 1;}
     if(r->type==ASTRA_USB_REPORT_MOUSE&&r->length>=3){
         if(!mouse_logged){serial_puts("astra: USB mouse report received\n");mouse_logged=1;}
         int dx=(signed char)r->data[1],dy=(signed char)r->data[2];mx+=sdelta(dx);my+=sdelta(dy);
@@ -3887,17 +4083,29 @@ void kernel_main(unsigned int magic,unsigned int addr){
      * Ethernet link negotiates. Composite HID devices may expose more than
      * one boot endpoint; the xHCI driver now configures all of them. */
     serial_puts("astra: desktop init\n");scpy(net_status,"Starting network",64);
+    redraw();
+#ifdef ASTRA_LEGACY_INPUT
+    /* BIOS/CSM firmware can expose USB input through the 8042 interface.
+     * Do not claim or reset xHCI in this build: doing so disables that
+     * firmware compatibility path before keyboard_init()/mouse_init(). */
+    serial_puts("astra: preserving firmware legacy USB input\n");
+#else
     if(pci_scan_xhci()){
-        usb_keyboard_ok=astra_xhci_keyboard_ready();usb_mouse_ok=astra_xhci_mouse_ready();}
+        usb_keyboard_ok=astra_xhci_keyboard_ready();usb_mouse_ok=astra_xhci_mouse_ready();usb_gamepad_ok=astra_xhci_gamepad_ready();}
+#endif
     int xcode=astra_xhci_debug_code();char xnum[12];n2s((unsigned int)(xcode<0?-xcode:xcode),xnum);
-    if(usb_keyboard_ok&&usb_mouse_ok)scpy(input_status,"USB keyboard + mouse",64);
-    else if(usb_keyboard_ok)scpy(input_status,"USB keyboard; mouse missing",64);
-    else if(usb_mouse_ok)scpy(input_status,"USB mouse; keyboard missing",64);
-    else{scpy(input_status,"USB unavailable xHCI ",64);int ip=slen(input_status);scpy(input_status+ip,xnum,64-ip);}
     serial_puts("astra: xHCI debug ");serial_putn((unsigned int)(xcode<0?-xcode:xcode));serial_puts(xcode<0?" negative\n":"\n");
     serial_puts(usb_keyboard_ok?"astra: USB keyboard ready\n":"astra: USB keyboard unavailable\n");
     serial_puts(usb_mouse_ok?"astra: USB mouse ready\n":"astra: USB mouse unavailable\n");
-    ps2_mouse_ok=mouse_init();if(ps2_mouse_ok)vmmouse_ok=vmmouse_init();
+    serial_puts(usb_gamepad_ok?"astra: USB gamepad ready\n":"astra: USB gamepad unavailable\n");
+    ps2_keyboard_ok=keyboard_init();ps2_mouse_ok=mouse_init();if(ps2_mouse_ok)vmmouse_ok=vmmouse_init();
+    if(usb_gamepad_ok)scpy(input_status,"DualSense/gamepad ready",64);
+    else if(usb_keyboard_ok&&usb_mouse_ok)scpy(input_status,"USB keyboard + mouse",64);
+    else if((usb_keyboard_ok||ps2_keyboard_ok)&&(usb_mouse_ok||ps2_mouse_ok))scpy(input_status,"Keyboard + mouse ready",64);
+    else if(usb_keyboard_ok||ps2_keyboard_ok)scpy(input_status,"Keyboard ready; mouse missing",64);
+    else if(usb_mouse_ok||ps2_mouse_ok)scpy(input_status,"Mouse ready; keyboard missing",64);
+    else{scpy(input_status,"Input unavailable xHCI ",64);int ip=slen(input_status);scpy(input_status+ip,xnum,64-ip);}
+    serial_puts(ps2_keyboard_ok?"astra: PS/2 keyboard ready\n":"astra: PS/2 keyboard unavailable\n");
     serial_puts(vmmouse_ok?"astra: absolute vmmouse enabled\n":"astra: relative PS/2 mouse\n");redraw();
 
     /* Network */
