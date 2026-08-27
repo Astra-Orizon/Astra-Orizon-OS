@@ -28,12 +28,14 @@ all: astraos.iso uefi-image
 boot.o: boot.s
 	$(CC) $(CFLAGS) -c $< -o $@
 
-kernel.o: kernel.c astra_lua.h astra_heap.h astra_xhci.h astra_r8168.h
+kernel.o: kernel.c astra_lua.h astra_heap.h astra_xhci.h astra_r8168.h \
+		native/astra_native.h tls_trust_anchors.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # ORIZON is a separate C frontend selected by GRUB. It includes the shared
 # Astra kernel implementation so every driver and service stays in one place.
-orizon.o: orizon.c kernel.c astra_lua.h astra_heap.h astra_xhci.h astra_r8168.h
+orizon.o: orizon.c kernel.c astra_lua.h astra_heap.h astra_xhci.h astra_r8168.h \
+		native/astra_native.h tls_trust_anchors.h
 	$(CC) $(CFLAGS) -c orizon.c -o $@
 
 astra_xhci.o: astra_xhci.c astra_xhci.h
