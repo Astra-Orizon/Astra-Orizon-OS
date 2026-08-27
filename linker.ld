@@ -9,7 +9,10 @@ PHDRS
 
 SECTIONS
 {
-    . = 1M;
+    /* The kernel now has a large static runtime (USB rings, Lua arena and
+     * framebuffer). Loading it at 1 MiB collides with UEFI allocations on
+     * real firmware and OVMF, so keep the whole image in conventional RAM. */
+    . = 64M;
 
     .text :
     {

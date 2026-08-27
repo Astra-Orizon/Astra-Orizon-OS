@@ -1,0 +1,27 @@
+# Build output
+*.o
+*.a
+*.bin
+*.elf
+*.so
+*.iso
+*.img
+build/
+iso/
+hardware-boot/
+
+# QEMU / firmware runtime state
+OVMF_VARS.astra.fd
+*.pid
+*.log
+*.pcap
+
+# Retired host-bridge architecture (kept locally, not in history)
+astra-archive/
+
+# macOS
+.DS_Store
+
+# gnu-efi is vendored prebuilt (build-uefi.sh needs it); keep its libs
+!tools/gnu-efi/usr/**/*.a
+!tools/gnu-efi/usr/**/*.o

@@ -3,6 +3,7 @@
 
 #define ASTRA_USB_REPORT_KEYBOARD 1
 #define ASTRA_USB_REPORT_MOUSE    2
+#define ASTRA_USB_REPORT_GAMEPAD  3
 
 typedef struct astra_usb_report {
     unsigned char type;
@@ -15,6 +16,7 @@ int astra_xhci_init(unsigned int mmio);
 int astra_xhci_poll(astra_usb_report_t *report);
 int astra_xhci_keyboard_ready(void);
 int astra_xhci_mouse_ready(void);
+int astra_xhci_gamepad_ready(void);
 int astra_xhci_debug_code(void);
 
 #endif
