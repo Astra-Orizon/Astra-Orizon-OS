@@ -1,0 +1,1 @@
+/* QuickJS core includes fenv.h but uses no fenv interfaces on Astra. */

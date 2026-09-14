@@ -1,0 +1,26 @@
+Astra language source inventory
+
+GNU Bash 5.3, official patch level 15
+  URL: https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
+  Patches: https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-001 through bash53-015
+  Tree: upstream/bash-5.3
+
+TinyCC
+  URL: https://github.com/TinyCC/tinycc.git
+  Tree: upstream/tinycc
+
+Lua 5.5.1
+  URL: https://www.lua.org/ftp/lua-5.5.1.tar.gz
+  SHA-256: 1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce
+  Tree: upstream/lua
+
+Lua is compiled into Astra. Bash and TinyCC are source-only port inputs and
+are not executable inside Astra. No host execution bridge is used.
+
+QuickJS 2026-06-04
+  URL: https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
+  SHA-256: b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a
+  Tree: upstream/quickjs-2026-06-04
+  License: MIT (retained in tree)
+  Port patch: disable OS-thread-dependent CONFIG_ATOMICS under __astra__.
+  Compiled into Astra's native browser; see docs/javascript.md for limits.

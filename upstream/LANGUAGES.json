@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "languages": [
+    {
+      "name": "Lua",
+      "version": "5.5.1",
+      "source": "https://www.lua.org/ftp/lua-5.5.1.tar.gz",
+      "tree": "upstream/lua",
+      "astra_mode": "native-embedded"
+    },
+    {
+      "name": "GNU Bash",
+      "version": "5.3.15",
+      "source": "https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz",
+      "tree": "upstream/bash-5.3",
+      "astra_mode": "source-only-not-executable",
+      "native_port": "blocked-on-process-posix-layer"
+    },
+    {
+      "name": "TinyCC",
+      "version": "0.9.28rc",
+      "source": "https://github.com/TinyCC/tinycc.git",
+      "tree": "upstream/tinycc",
+      "astra_mode": "source-only-not-executable",
+      "native_port": "blocked-on-process-libc-layer"
+    },
+    {
+      "name": "Astra freestanding C ABI",
+      "version": "1",
+      "tree": "native",
+      "astra_mode": "native-elf32-bootstrap"
+    }
+  ],
+  "templates_without_runtimes": [
+    "C++",
+    "Python",
+    "JavaScript",
+    "Rust",
+    "Go",
+    "Java",
+    "HTML",
+    "CSS",
+    "JSON"
+  ]
+}

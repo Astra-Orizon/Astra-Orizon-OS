@@ -1,0 +1,10 @@
+prefix=/usr
+exec_prefix=/usr
+includedir=/usr/include
+libdir=/usr/lib
+
+Name: gnu-efi
+Description: EFI development toolkit
+Version: 3.0.18
+Cflags: -I${includedir}/efi
+Libs: -lefi
