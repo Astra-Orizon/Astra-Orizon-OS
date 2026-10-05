@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../astra_lua.h"
+#include "astra_lua.h"
 
 static char output[1024];
 static unsigned int output_size;

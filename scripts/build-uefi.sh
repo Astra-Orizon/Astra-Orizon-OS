@@ -4,18 +4,25 @@ set -Eeuo pipefail
 
 project=$(cd "$(dirname "$0")/.." && pwd)
 build="$project/build/uefi"
-image="$project/astra-hardware.img"
-tree="$project/hardware-boot"
+image="$project/build/images/astra-hardware.img"
+tree="$project/build/hardware-boot"
 gnu_efi="$project/tools/gnu-efi/usr"
+cc_bin="${CC:-gcc}"
+ld_bin="${LD:-ld}"
+objcopy_bin="${OBJCOPY:-objcopy}"
+cc_extra=()
+if "$cc_bin" --version 2>/dev/null | grep -qi clang; then
+    cc_extra=(-target x86_64-unknown-linux-gnu)
+fi
 
-for tool in gcc ld objcopy truncate mformat mmd mcopy; do
+for tool in "$cc_bin" "$ld_bin" "$objcopy_bin" truncate mformat mmd mcopy; do
     command -v "$tool" >/dev/null 2>&1 || {
         printf 'UEFI build: required command is missing: %s\n' "$tool" >&2
         exit 1
     }
 done
 
-[[ -f "$project/kernel.bin" ]] || {
+[[ -f "$project/build/kernel.bin" ]] || {
     printf 'UEFI build: kernel.bin has not been built\n' >&2
     exit 1
 }
@@ -26,28 +33,35 @@ done
     exit 1
 }
 
-mkdir -p "$build" "$tree/EFI/BOOT"
-cp "$project/kernel.bin" "$build/kernel.elf"
+mkdir -p "$build" "$tree/EFI/BOOT" "$project/build/images"
+cp "$project/build/kernel.bin" "$build/kernel.elf"
 
-gcc -m64 -ffreestanding -fno-stack-protector -fpic -fshort-wchar \
-    -mno-red-zone -maccumulate-outgoing-args -fno-asynchronous-unwind-tables \
-    -fno-unwind-tables -Wall -Wextra -c "$project/uefi/loader.c" \
+"$cc_bin" "${cc_extra[@]}" -m64 -ffreestanding -fno-stack-protector -fpic -fshort-wchar \
+    -mno-red-zone -fno-asynchronous-unwind-tables \
+    -fno-unwind-tables -Wall -Wextra -c "$project/boot/uefi/loader.c" \
     -o "$build/loader.o"
-gcc -m64 -ffreestanding -fno-stack-protector -fpic -mno-red-zone \
-    -c "$project/uefi/transition.S" -o "$build/transition.o"
+"$cc_bin" "${cc_extra[@]}" -m64 -ffreestanding -fno-stack-protector -fpic -mno-red-zone \
+    -c "$project/boot/uefi/transition.S" -o "$build/transition.o"
 
 (
     cd "$build"
-    objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
-        kernel.elf kernel-embed.o
-    ld -nostdlib -znocombreloc -T "$gnu_efi/lib/elf_x86_64_efi.lds" \
+    # Keep the ELF header: the UEFI loader validates and loads the embedded
+    # kernel image itself before entering 32-bit mode.
+    cp kernel.elf kernel.raw
+    "$objcopy_bin" -I binary -O elf64-x86-64 -B i386:x86-64 \
+        kernel.raw kernel-embed.o
+    "$objcopy_bin" --redefine-sym _binary_kernel_raw_start=_binary_kernel_elf_start \
+        --redefine-sym _binary_kernel_raw_end=_binary_kernel_elf_end \
+        --redefine-sym _binary_kernel_raw_size=_binary_kernel_elf_size kernel-embed.o
+    "$ld_bin" -nostdlib -znocombreloc -T "$gnu_efi/lib/elf_x86_64_efi.lds" \
         -shared -Bsymbolic "$gnu_efi/lib/crt0-efi-x86_64.o" \
         loader.o transition.o kernel-embed.o -L"$gnu_efi/lib" \
         -lefi -lgnuefi -o loader.so
     # Keep compiler-generated read-only constants. Omitting .rodata produced a
     # PE image whose loader strings pointed into relocation data on real UEFI.
-    objcopy -j .text -j .rodata -j .sdata -j .data -j .dynamic -j .dynsym \
-        -j .rel -j .rela -j .reloc --target=efi-app-x86_64 \
+    "$objcopy_bin" -I elf64-x86-64 -O pei-x86-64 --subsystem efi-app \
+        -j .text -j .rodata -j .sdata -j .data -j .dynamic -j .dynsym \
+        -j .rel -j .rela -j .reloc \
         loader.so BOOTX64.EFI
 )
 
