@@ -25,3 +25,7 @@ astra-archive/
 # gnu-efi is vendored prebuilt (build-uefi.sh needs it); keep its libs
 !tools/gnu-efi/usr/**/*.a
 !tools/gnu-efi/usr/**/*.o
+
+# Autotools leftovers in vendored sources
+autom4te.cache/
+*~
