@@ -1,0 +1,19 @@
+Astra OS licensing notice
+
+Copyright (c) 2026 Henry Macleod. All rights reserved except as granted by the
+PolyForm Internal Use License 1.0.0 in LICENSE.
+
+Henry Macleod's original Astra OS code may be used and modified by individuals
+and companies for their own internal purposes. It may not be distributed,
+resold, sublicensed, repackaged, hosted or supplied to third parties, whether in
+original or modified form.
+
+Permission for any otherwise prohibited activity requires a separate written
+licence personally signed by Henry Macleod. No permission is granted to remove
+or falsify authorship notices, claim authorship of Henry Macleod's original
+work, or imply that an unofficial version is endorsed by Henry Macleod.
+
+This notice and the top-level LICENSE apply only to original Astra OS code for
+which Henry Macleod owns the relevant rights. Third-party and vendored
+components, including material under upstream/ and tools/, remain governed by
+their own copyright notices and licences.

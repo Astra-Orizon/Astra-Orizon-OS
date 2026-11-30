@@ -89,3 +89,14 @@ For development checks, `make javascript-test`, `make css-test` and `make lua-ho
 - Improve hardware compatibility and keep testing real guest behaviour as features are added.
 
 More detail: [JavaScript status](docs/javascript.md), [browser support](docs/native-browser.md), [HTTPS support](docs/https-security.md), and [language runtimes](docs/language-runtimes.md).
+
+## Licence
+
+Original Astra OS code is available under the [PolyForm Internal Use License
+1.0.0](LICENSE). Individuals and companies may use and modify it for their own
+internal purposes, but may not distribute, resell, sublicense, repackage, host
+or supply original or modified copies to third parties. Those activities
+require a separate written licence personally signed by Henry Macleod.
+
+See [NOTICE](NOTICE) for authorship and third-party component details. Vendored
+components retain their respective licences.
