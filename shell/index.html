@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AstraOS Shell</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <div class="desktop" id="desktop" aria-label="AstraOS desktop">
+      <div class="wallpaper" aria-hidden="true">
+        <div class="planet"></div>
+        <div class="orbit orbit-one"></div>
+        <div class="orbit orbit-two"></div>
+        <div class="constellation">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+
+      <header class="topbar">
+        <button class="system-button" id="launcherToggle" aria-expanded="false" aria-controls="launcher">
+          <span class="mark" aria-hidden="true">A</span>
+          <span>Astra</span>
+        </button>
+        <div class="status-strip" aria-label="System status">
+          <span id="networkStatus">Local shell</span>
+          <span id="clock">00:00</span>
+        </div>
+      </header>
+
+      <nav class="launcher" id="launcher" aria-label="App launcher" hidden>
+        <div class="launcher-header">
+          <strong>AstraOS</strong>
+          <span>HTML shell prototype</span>
+        </div>
+        <div class="launcher-grid">
+          <button data-open-app="terminal" title="Open Terminal">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 5 5-5 5M11 17h9"/></svg>
+            Terminal
+          </button>
+          <button data-open-app="files" title="Open Files">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/></svg>
+            Files
+          </button>
+          <button data-open-app="browser" title="Open Browser">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            Browser
+          </button>
+          <button data-open-app="settings" title="Open Settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z"/><path d="m19 13.5 1.6 1.2-1.8 3-1.9-.8a7.7 7.7 0 0 1-1.9 1.1l-.3 2h-3.4l-.3-2a7.7 7.7 0 0 1-1.9-1.1l-1.9.8-1.8-3L5 13.5a7.8 7.8 0 0 1 0-2.2L3.4 10l1.8-3 1.9.8a7.7 7.7 0 0 1 1.9-1.1l.3-2h3.4l.3 2a7.7 7.7 0 0 1 1.9 1.1l1.9-.8 1.8 3-1.6 1.3a7.8 7.8 0 0 1 0 2.2Z"/></svg>
+            Settings
+          </button>
+        </div>
+      </nav>
+
+      <main class="workspace" id="workspace" aria-live="polite"></main>
+
+      <aside class="dock" aria-label="Pinned apps">
+        <button data-open-app="terminal" title="Terminal">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 5 5-5 5M11 17h9"/></svg>
+        </button>
+        <button data-open-app="files" title="Files">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v8A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/></svg>
+        </button>
+        <button data-open-app="browser" title="Browser">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        </button>
+        <button data-open-app="settings" title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z"/><path d="m19 13.5 1.6 1.2-1.8 3-1.9-.8a7.7 7.7 0 0 1-1.9 1.1l-.3 2h-3.4l-.3-2a7.7 7.7 0 0 1-1.9-1.1l-1.9.8-1.8-3L5 13.5a7.8 7.8 0 0 1 0-2.2L3.4 10l1.8-3 1.9.8a7.7 7.7 0 0 1 1.9-1.1l.3-2h3.4l.3 2a7.7 7.7 0 0 1 1.9 1.1l1.9-.8 1.8 3-1.6 1.3a7.8 7.8 0 0 1 0 2.2Z"/></svg>
+        </button>
+      </aside>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>

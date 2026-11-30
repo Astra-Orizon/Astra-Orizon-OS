@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-efi_dir="$repo_dir/hardware-boot"
+efi_dir="$repo_dir/build/hardware-boot"
 
 usage() {
     cat <<'USAGE'
@@ -11,12 +11,12 @@ Usage:
   scripts/usb-boot.sh install PARTITION=/dev/sdX1
 
 This installs Astra OS as a removable UEFI boot option by copying:
-  hardware-boot/EFI/BOOT/BOOTX64.EFI
-  kernel.bin
+  build/hardware-boot/EFI/BOOT/BOOTX64.EFI
+  build/kernel.bin
 
 It does not partition, format, or erase disks. The target must be a mounted
-USB FAT partition. Run "make efi-loader" before installing, or use
-"make usb-install PARTITION=/dev/sdX1".
+USB FAT partition. On a Linux build machine, run "make uefi-image" before
+installing. This helper uses Linux disk tools; it is not the macOS USB workflow.
 USAGE
 }
 
@@ -98,7 +98,7 @@ install_usb() {
         echo "$partition is not mounted. Mount it first, then rerun this command." >&2
         exit 1
     fi
-    if [ ! -f "$efi_dir/EFI/BOOT/BOOTX64.EFI" ] || [ ! -f "$repo_dir/kernel.bin" ]; then
+    if [ ! -f "$efi_dir/EFI/BOOT/BOOTX64.EFI" ] || [ ! -f "$repo_dir/build/kernel.bin" ]; then
         echo "Missing current EFI boot files. Run: make uefi-image" >&2
         exit 1
     fi
@@ -106,7 +106,7 @@ install_usb() {
     echo "Installing Astra OS removable UEFI files to $partition mounted at $mountpoint"
     mkdir -p "$mountpoint/EFI/BOOT"
     cp "$efi_dir/EFI/BOOT/BOOTX64.EFI" "$mountpoint/EFI/BOOT/BOOTX64.EFI"
-    cp "$repo_dir/kernel.bin" "$mountpoint/kernel.bin"
+    cp "$repo_dir/build/kernel.bin" "$mountpoint/kernel.bin"
     sync
     echo "Done. Boot menu entry should be the USB drive / UEFI removable device."
 }

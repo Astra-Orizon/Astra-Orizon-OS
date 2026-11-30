@@ -1,35 +1,38 @@
 # Chromium Port Notes
 
-`/home/henry/Downloads/chromium-main.zip` is a Chromium source snapshot. It contains
-Blink, V8, Skia, network code, UI code, and build metadata, but it is not a
-drop-in HTML/CSS/JS library for Astra Orizon.
+Native upstream HTML/CSS/JavaScript support is now Astra's first implementation
+priority. See [priorities and acceptance criteria](PRIORITIES.md).
+
+The pinned Chromium source checkout lives in `chromium-src/` and is used as the
+reference for portable parser data and process boundaries. It is not a host
+browser and is never launched as a dependency.
 
 ## Current Astra Browser
 
 Astra currently has a kernel-resident browser:
 
 - HTTP/1.0 and partial HTTPS transport
-- DNS/TCP/TLS code in `kernel.c`
+- DNS/TCP/TLS code in `src/kernel/kernel.c`
 - a text renderer over the framebuffer
 - a basic HTML stripper
 
 That design can be improved into a small native renderer, but it cannot run
 Chromium directly.
 
-## Why Chromium Does Not Link Into This Kernel
+## Why the Full Engine Is Not Linked Yet
 
-Chromium expects a full host operating system. Before Chromium can run, Astra
-would need at least:
+The complete Chromium engine expects platform services that Astra is still
+implementing. Before its C++ engine can run, Astra needs:
 
-- user processes and an ELF loader
+- native user processes and an Astra executable loader
 - virtual memory, `mmap`, shared libraries, and page protection
 - threads, futexes, timers, signals, and process isolation
-- a POSIX-like filesystem and file descriptors
-- sockets compatible with Chromium's networking stack
+- an Astra filesystem and handle model
+- sockets mapped to Astra's networking stack
 - fonts, text shaping, Unicode/ICU data, image codecs, and certificates
 - a graphics/window stack usable by Skia/Ozone
 - sandbox primitives or a supported way to disable/rework them
-- a C++ runtime, libc/libstdc++, compiler-rt, and unwind/runtime support
+- a C++ runtime and Astra compiler/runtime support
 
 Blink and V8 are also not standalone parsers. They are tightly coupled to
 Chromium's platform, scheduler, memory, IPC, and build systems.
@@ -50,29 +53,39 @@ Chromium's platform, scheduler, memory, IPC, and build systems.
 
 2. Chromium-capable Astra
 
-   Grow Astra into a Unix-like OS or add a Linux-compatible userland layer, then
-   build Chromium as a userspace app. This is the route for full HTML, CSS, and
-   JavaScript compatibility.
+   Grow Astra's native services until Chromium's engine can be built as an
+   Astra application. This is the route for full HTML, CSS, and JavaScript
+   compatibility.
 
    Milestones:
 
    - process model and virtual memory
    - syscall ABI and libc port
-   - ELF userspace loader
+   - Astra userspace executable loader
    - pthread/futex/timer/signal support
    - VFS and persistent storage
-   - socket API mapped to the existing network stack
+   - socket API mapped to the Astra network stack
    - framebuffer/window/input service
    - C++ runtime support
    - build or cross-build Chromium against that environment
 
-## Useful Command
+## Build status
 
-Run:
+## Source checkout and Astra boundary
 
-```sh
-make chromium-info
-```
+An official shallow Chromium checkout is now present at `chromium-src/` at
+revision `81d639ff0f`. It is reference source only until Astra's platform
+boundary is implemented. Chromium's documented browser, renderer, GPU, and
+network process split maps to Astra's native process roles in
+`src/kernel/astra_process.h`.
 
-That checks the local archive and confirms the Chromium source files Astra would
-eventually need to build against.
+The checkout is not built as a Mac application and is not linked to a host
+browser. The Astra port will consume the engine layers behind a native
+platform adapter, with Astra-owned memory, scheduling, IPC, graphics, storage,
+and networking. `make run` remains the boot gate: it must launch the adapted
+browser process before this port can be called Chromium support.
+
+`make chromium-entities` regenerates `src/kernel/astra_html_entities.h` from
+Blink's checked-in HTML entity data. The native parser now uses that generated
+table, while retaining its numeric-reference path for values outside the
+single-byte framebuffer range.

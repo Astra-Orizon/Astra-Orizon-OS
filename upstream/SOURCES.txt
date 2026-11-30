@@ -1,13 +1,18 @@
-Astra language sources
+Astra language source inventory
 
-GNU Bash 5.3
+GNU Bash 5.3, official patch level 15
   URL: https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz
+  Patches: https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-001 through bash53-015
   Tree: upstream/bash-5.3
 
 TinyCC
   URL: https://github.com/TinyCC/tinycc.git
   Tree: upstream/tinycc
 
-These are upstream source trees, not binaries. Astra's current kernel can
-build and execute embedded Lua, but it cannot yet execute Bash or compiled C:
-that requires userspace processes, an ELF loader, libc, and persistent files.
+Lua 5.5.1
+  URL: https://www.lua.org/ftp/lua-5.5.1.tar.gz
+  SHA-256: 1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce
+  Tree: upstream/lua
+
+Lua is compiled into Astra. Bash and TinyCC are source-only port inputs and
+are not executable inside Astra. No host execution bridge is used.

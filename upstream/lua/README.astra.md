@@ -1,11 +1,11 @@
 # Lua in Astra
 
 This directory vendors the unmodified `src/` directory from the official
-Lua 5.5.0 release archive. `UPSTREAM_README` is the release's original
+Lua 5.5.1 release archive. `UPSTREAM_README` is the release's original
 README and `lua.h` contains Lua's license.
 
-- Source: `https://www.lua.org/ftp/lua-5.5.0.tar.gz`
-- SHA-256: `57ccc32bbbd005cab75bcc52444052535af691789dba2b9016d5c50640d68b3d`
+- Source: `https://www.lua.org/ftp/lua-5.5.1.tar.gz`
+- SHA-256: `1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce`
 
 Astra compiles only the upstream core/VM sources listed in the root
 `Makefile`. It deliberately does not compile the desktop interpreter
