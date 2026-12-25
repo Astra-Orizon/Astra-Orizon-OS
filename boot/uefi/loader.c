@@ -102,6 +102,41 @@ static int prepare_graphics(efi_boot_services*bs,graphics_output_protocol**out){
     if(!gop->mode->info||gop->mode->info->pixel_format==3)return 0;
     *out=gop;return 1;}
 
+/* Carry the active display's EDID through ExitBootServices as a Multiboot
+ * module. Firmware owns the original protocol buffer. */
+static void pass_active_edid(efi_boot_services *bs, graphics_output_protocol *gop,
+                             multiboot_info *mb, u8 *area){
+    efi_guid active={0xbd8c1056,0x9f36,0x44ec,{0x92,0xa8,0xa6,0x33,0x7f,0x81,0x79,0x86}};
+    efi_guid graphics={0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
+    typedef struct {u32 size; u8 *data;} edid_protocol;
+    typedef efi_status (EFIAPI *locate_fn)(u32,efi_guid*,void*,usize*,efi_handle**);
+    typedef efi_status (EFIAPI *handle_fn)(efi_handle,efi_guid*,void**);
+    locate_fn locate=(locate_fn)bs->locate_handle_buffer;
+    handle_fn get=(handle_fn)bs->handle_protocol;
+    usize count=0;
+    efi_handle *handles=0;
+    if(efi_error(locate(2,&active,0,&count,&handles)))return;
+    for(usize i=0;i<count;i++){
+        void *display=0;
+        edid_protocol *edid=0;
+        if(count!=1 && (efi_error(get(handles[i],&graphics,&display)) || display!=gop))continue;
+        if(efi_error(get(handles[i],&active,(void**)&edid)) || !edid || !edid->data ||
+           edid->size<128 || edid->size>2048)continue;
+        u32 *module=(u32*)area;
+        u8 *name=area+16,*data=area+64;
+        bytes_copy(name,"aevum-active-edid",18);
+        bytes_copy(data,edid->data,edid->size);
+        module[0]=(u32)(usize)data;
+        module[1]=module[0]+edid->size;
+        module[2]=(u32)(usize)name;
+        mb->mods_addr=(u32)(usize)module;
+        mb->mods_count=1;
+        mb->flags|=1u<<3;
+        break;
+    }
+    bs->free_pool(handles);
+}
+
 static int load_embedded_kernel(efi_boot_services*bs,u32*entry_out){
     elf32_header*eh=(elf32_header*)_binary_kernel_elf_start;
     if(eh->ident[0]!=0x7f||eh->ident[1]!='E'||eh->ident[2]!='L'||eh->ident[3]!='F'||eh->ident[4]!=1||eh->machine!=3){kernel_load_error=1;return 0;}
@@ -139,6 +174,8 @@ efi_status efi_main(efi_handle image,efi_system_table*st){
     if(gi->pixel_format==0){mb->red_position=0;mb->green_position=8;mb->blue_position=16;mb->red_mask_size=mb->green_mask_size=mb->blue_mask_size=8;}
     else if(gi->pixel_format==1){mb->red_position=16;mb->green_position=8;mb->blue_position=0;mb->red_mask_size=mb->green_mask_size=mb->blue_mask_size=8;}
     else{mb->red_position=(u8)low_bit(gi->pixel_information.red_mask);mb->green_position=(u8)low_bit(gi->pixel_information.green_mask);mb->blue_position=(u8)low_bit(gi->pixel_information.blue_mask);mb->red_mask_size=(u8)bit_count(gi->pixel_information.red_mask);mb->green_mask_size=(u8)bit_count(gi->pixel_information.green_mask);mb->blue_mask_size=(u8)bit_count(gi->pixel_information.blue_mask);}
+
+    pass_active_edid(bs,gop,mb,(u8*)(usize)(work+256));
 
     for(int attempt=0;attempt<4;attempt++){
         usize map_size=raw_capacity,map_key=0,desc_size=0;u32 desc_version=0;

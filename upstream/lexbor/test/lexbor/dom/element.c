@@ -1,0 +1,244 @@
+/*
+ * Copyright (C) 2026 Alexander Borisov
+ *
+ * Author: Alexander Borisov <borisov@lexbor.com>
+ */
+
+#include <unit/test.h>
+
+#include <lexbor/html/html.h>
+
+
+static const lxb_char_t svg_ns[] = "http://www.w3.org/2000/svg";
+
+static const lxb_char_t rect_str[] = "rect";
+static const lxb_char_t svg_str[] = "svg";
+static const lxb_char_t foreign_object_str[] = "foreignObject";
+
+
+static lxb_dom_node_t *
+next_element(lxb_dom_node_t *node, lxb_dom_node_t *root)
+{
+    do {
+        if (node->first_child != NULL) {
+            node = node->first_child;
+        }
+        else {
+            while (node != root && node->next == NULL) {
+                node = node->parent;
+            }
+
+            if (node == root) {
+                return NULL;
+            }
+
+            node = node->next;
+        }
+    }
+    while (node->type != LXB_DOM_NODE_TYPE_ELEMENT);
+
+    return node;
+}
+
+TEST_BEGIN(prefix)
+{
+    size_t len;
+    const lxb_char_t *prefix;
+    lxb_dom_element_t *element;
+    lxb_dom_document_t *dom_document;
+    lxb_html_document_t *document;
+
+    document = lxb_html_document_create();
+    test_ne(document, NULL);
+
+    dom_document = lxb_dom_interface_document(document);
+
+    element = lxb_dom_element_create(dom_document, rect_str,
+                                     sizeof(rect_str) - 1,
+                                     svg_ns, sizeof(svg_ns) - 1,
+                                     svg_str, sizeof(svg_str) - 1,
+                                     NULL, 0, false);
+    test_ne(element, NULL);
+
+    len = SIZE_MAX;
+
+    prefix = lxb_dom_element_prefix(element, &len);
+    test_ne(prefix, NULL);
+    test_eq(len, sizeof(svg_str) - 1);
+    test_eq_str_n(prefix, len, svg_str, sizeof(svg_str) - 1);
+
+    lxb_dom_element_destroy(element);
+    lxb_html_document_destroy(document);
+}
+TEST_END
+
+TEST_BEGIN(prefix_without)
+{
+    size_t len;
+    const lxb_char_t *prefix;
+    lxb_dom_element_t *element;
+    lxb_dom_document_t *dom_document;
+    lxb_html_document_t *document;
+
+    document = lxb_html_document_create();
+    test_ne(document, NULL);
+
+    dom_document = lxb_dom_interface_document(document);
+
+    element = lxb_dom_element_create(dom_document, rect_str,
+                                     sizeof(rect_str) - 1,
+                                     svg_ns, sizeof(svg_ns) - 1,
+                                     NULL, 0, NULL, 0, false);
+    test_ne(element, NULL);
+
+    len = SIZE_MAX;
+
+    prefix = lxb_dom_element_prefix(element, &len);
+    test_eq(prefix, NULL);
+    test_eq(len, 0);
+
+    lxb_dom_element_destroy(element);
+    lxb_html_document_destroy(document);
+}
+TEST_END
+
+TEST_BEGIN(local_name_parse)
+{
+    size_t i, len;
+    lxb_status_t status;
+    lxb_dom_node_t *root, *node;
+    const lxb_char_t *name;
+    lxb_html_document_t *document;
+
+    static const lxb_char_t html[] =
+        "<svg><foreignObject></foreignObject><clippath></clippath>"
+        "<feGaussianBlur/><rect/></svg>"
+        "<math><mi></mi></math><DIV></DIV>";
+
+    static const char *expected[] = {
+        "html", "head", "body", "svg", "foreignObject", "clipPath",
+        "feGaussianBlur", "rect", "math", "mi", "div"
+    };
+
+    static const size_t expected_length = sizeof(expected) / sizeof(char *);
+
+    document = lxb_html_document_create();
+    status = lxb_html_document_parse(document, html, sizeof(html) - 1);
+    test_eq(status, LXB_STATUS_OK);
+
+    i = 0;
+    root = lxb_dom_interface_node(document);
+    node = next_element(root, root);
+
+    while (node != NULL) {
+        test_ne(i, expected_length);
+
+        name = lxb_dom_element_local_name(lxb_dom_interface_element(node),
+                                          &len);
+        test_eq_str_n(name, len, expected[i], strlen(expected[i]));
+
+        i += 1;
+        node = next_element(node, root);
+    }
+
+    test_eq(i, expected_length);
+
+    lxb_html_document_destroy(document);
+}
+TEST_END
+
+TEST_BEGIN(local_name_prefix)
+{
+    size_t len;
+    const lxb_char_t *name;
+    lxb_dom_element_t *element;
+    lxb_dom_document_t *dom_document;
+    lxb_html_document_t *document;
+
+    document = lxb_html_document_create();
+    test_ne(document, NULL);
+
+    dom_document = lxb_dom_interface_document(document);
+
+    element = lxb_dom_element_create(dom_document, foreign_object_str,
+                                     sizeof(foreign_object_str) - 1,
+                                     svg_ns, sizeof(svg_ns) - 1,
+                                     svg_str, sizeof(svg_str) - 1,
+                                     NULL, 0, false);
+    test_ne(element, NULL);
+
+    name = lxb_dom_element_local_name(element, &len);
+    test_eq_str_n(name, len, foreign_object_str,
+                  sizeof(foreign_object_str) - 1);
+
+    name = lxb_dom_element_qualified_name(element, &len);
+    test_eq_str_n(name, len, "svg:foreignObject", 17);
+
+    lxb_dom_element_destroy(element);
+    lxb_html_document_destroy(document);
+}
+TEST_END
+
+TEST_BEGIN(create_mixed_case)
+{
+    size_t len;
+    const lxb_char_t *name;
+    lxb_dom_element_t *element;
+    lxb_dom_document_t *dom_document;
+    lxb_html_document_t *document;
+
+    document = lxb_html_document_create();
+    test_ne(document, NULL);
+
+    dom_document = lxb_dom_interface_document(document);
+
+    element = lxb_dom_element_create(dom_document, foreign_object_str,
+                                     sizeof(foreign_object_str) - 1,
+                                     svg_ns, sizeof(svg_ns) - 1,
+                                     NULL, 0, NULL, 0, false);
+    test_ne(element, NULL);
+
+    name = lxb_dom_element_local_name(element, &len);
+    test_eq_str_n(name, len, foreign_object_str,
+                  sizeof(foreign_object_str) - 1);
+
+    name = lxb_dom_element_qualified_name(element, &len);
+    test_eq_str_n(name, len, foreign_object_str,
+                  sizeof(foreign_object_str) - 1);
+
+    name = lxb_dom_element_tag_name(element, &len);
+    test_eq_str_n(name, len, foreign_object_str,
+                  sizeof(foreign_object_str) - 1);
+
+    lxb_dom_element_destroy(element);
+
+    element = lxb_dom_document_create_element(dom_document,
+                                              (const lxb_char_t *) "DiV", 3,
+                                              NULL);
+    test_ne(element, NULL);
+
+    name = lxb_dom_element_local_name(element, &len);
+    test_eq_str_n(name, len, "div", 3);
+
+    name = lxb_dom_element_tag_name(element, &len);
+    test_eq_str_n(name, len, "DIV", 3);
+
+    lxb_dom_element_destroy(element);
+    lxb_html_document_destroy(document);
+}
+TEST_END
+
+int
+main(int argc, const char *argv[])
+{
+    TEST_INIT();
+
+    TEST_ADD(prefix);
+    TEST_ADD(prefix_without);
+    TEST_ADD(local_name_parse);
+    TEST_ADD(local_name_prefix);
+    TEST_ADD(create_mixed_case);
+
+    TEST_RUN("lexbor/dom/element");
+    TEST_RELEASE();
+}

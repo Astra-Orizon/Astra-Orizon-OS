@@ -4,6 +4,7 @@
 #define ASTRA_USB_REPORT_KEYBOARD 1
 #define ASTRA_USB_REPORT_MOUSE    2
 #define ASTRA_USB_REPORT_GAMEPAD  3
+#define ASTRA_USB_REPORT_K60      4
 
 typedef struct astra_usb_report {
     unsigned char type;

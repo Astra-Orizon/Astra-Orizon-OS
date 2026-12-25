@@ -1,0 +1,338 @@
+.DEFAULT_GOAL := build64
+
+# AevumOS native x86-64 build
+
+B64 := build/x86_64
+
+FLAGS64 := -m64 -O2 -fno-peephole2 \
+    -ffreestanding -fno-builtin -fno-pie \
+    -fno-stack-protector -mno-red-zone \
+    -ffunction-sections -fdata-sections
+
+CORE64 := $(FLAGS64) -mno-sse -mno-sse2
+
+LEX64 := build/lexbor64/liblexbor_static.a
+
+BEAR64_OBJECTS := $(patsubst upstream/bearssl/src/%.c,build/bearssl64/%.o,$(BEAR_SOURCES))
+
+OBJECTS64 := $(addprefix $(B64)/, \
+    uefi_entry.o main-uefi.o r8168.o xhci.o \
+    tls_runtime.o browser_runtime.o browser_math.o)
+
+# Native JavaScript engine
+OBJECTS64 += build/js-runtime64/engine.o
+OBJECTS64 += build/js-runtime64/test.o
+
+
+# Native multimedia engine
+
+H26464_SOURCES := $(wildcard upstream/h264bsd/src/*.c)
+H26464_OBJECTS := $(patsubst upstream/h264bsd/src/%.c,build/media64/%.o,$(H26464_SOURCES))
+
+AAC64_SOURCES := $(wildcard upstream/libhelix/src/libhelix-aac/*.c)
+AAC64_OBJECTS := $(patsubst upstream/libhelix/src/libhelix-aac/%.c,build/aac64/%.o,$(AAC64_SOURCES))
+
+MEDIA64_OBJECTS := \
+    $(B64)/media_runtime.o \
+    $(B64)/media_console.o \
+    $(B64)/media_fs64.o \
+    $(B64)/media_render64.o \
+    $(B64)/nvme.o \
+    $(B64)/aevum_hda64.o \
+    build/media64/player.o \
+    $(H26464_OBJECTS) \
+    $(AAC64_OBJECTS)
+
+OBJECTS64 += $(MEDIA64_OBJECTS)
+
+build/media64/%.o: upstream/h264bsd/src/%.c
+	mkdir -p $(dir $@)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -Iupstream/h264bsd/src \
+	    -c $< -o $@
+
+build/aac64/%.o: upstream/libhelix/src/libhelix-aac/%.c
+	mkdir -p $(dir $@)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -include stdio.h \
+	    -Iupstream/helix-compat \
+	    -Iupstream/libhelix/src \
+	    -Iupstream/libhelix/src/libhelix-aac \
+	    -c $< -o $@
+
+build/media64/player.o: src/kernel/aevum_video64.c
+	mkdir -p $(dir $@)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -Iupstream/minimp4 \
+	    -Iupstream/h264bsd/src \
+	    -Iupstream/libhelix/src/libhelix-aac \
+	    -c $< -o $@
+
+$(B64)/media_runtime.o: src/kernel64/media_runtime.S | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+
+$(B64)/media_console.o: src/kernel64/media_console.c | $(B64)
+	$(CC) $(FLAGS64) -MMD -MP -c $< -o $@
+
+$(B64)/aevum_hda64.o: src/drivers/aevum_hda64.c | $(B64)
+	$(CC) $(CORE64) -MMD -MP -c $< -o $@
+
+.PHONY: media64 cleanmedia64
+
+media64: $(MEDIA64_OBJECTS)
+	@echo "[OK] Native multimedia components built"
+
+cleanmedia64:
+	rm -rf build/media64 build/aac64
+	rm -f $(MEDIA64_OBJECTS)
+
+
+.PHONY: build64 run64 install64 pc clean64 legacy lexbor64
+
+$(B64):
+	mkdir -p $@
+
+$(B64)/uefi_entry.o: boot/x86_64/uefi_entry.S | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+
+$(B64)/main-uefi.o: src/kernel64/main.c | $(B64)
+	$(CC) $(CORE64) -MMD -MP \
+	    -Iupstream/bearssl/inc \
+	    -Iupstream/lexbor/source \
+	    -c $< -o $@
+
+$(B64)/r8168.o: src/drivers/astra_r8168_64.c | $(B64)
+	$(CC) $(CORE64) -MMD -MP -c $< -o $@
+
+$(B64)/xhci.o: src/drivers/astra_xhci64.c | $(B64)
+	$(CC) $(CORE64) -MMD -MP -c $< -o $@
+
+$(B64)/browser_math.o: src/kernel64/browser_math.c | $(B64)
+	$(CC) $(FLAGS64) -MMD -MP -c $< -o $@
+
+$(B64)/%.o: src/kernel64/%.c | $(B64)
+	$(CC) $(CORE64) -MMD -MP -c $< -o $@
+
+build/bearssl64/%.o: upstream/bearssl/src/%.c
+	mkdir -p $(dir $@)
+	$(CC) $(CORE64) $(BEAR_FLAGS) -MMD -MP \
+	    -Iupstream/bearssl/inc \
+	    -Iupstream/bearssl/src \
+	    -c $< -o $@
+
+build/lib/bearssl64.a: $(BEAR64_OBJECTS)
+	mkdir -p $(dir $@)
+	$(AR) rcs $@ $^
+
+lexbor64:
+	cmake -S upstream/lexbor -B build/lexbor64 \
+	    -DLEXBOR_BUILD_SHARED=OFF \
+	    -DLEXBOR_BUILD_STATIC=ON \
+	    -DLEXBOR_BUILD_TESTS=OFF \
+	    -DLEXBOR_BUILD_EXAMPLES=OFF \
+	    -DCMAKE_C_FLAGS="$(FLAGS64)"
+	cmake --build build/lexbor64 -j6
+
+
+# Native Lua 5.5.1
+
+LUA64_DIR := upstream/lua-5.5.1/src
+
+LUA64_SOURCES := $(filter-out \
+    $(addprefix $(LUA64_DIR)/,lua.c luac.c onelua.c \
+    ltests.c liolib.c loslib.c loadlib.c linit.c \
+    ldblib.c lauxlib.c), \
+    $(wildcard $(LUA64_DIR)/*.c))
+
+LUA64_OBJECTS := $(patsubst \
+    $(LUA64_DIR)/%.c,build/lua-native64/%.o, \
+    $(LUA64_SOURCES))
+
+LUA64_OBJECTS += build/lua-native64/lauxlib.o
+
+LUA64_OBJECTS += $(addprefix $(B64)/, \
+    context64.o libc64.o ctype64.o \
+    lua_platform64.o lua_terminal64.o)
+
+OBJECTS64 += $(LUA64_OBJECTS)
+
+build/lua-native64/%.o: $(LUA64_DIR)/%.c upstream/lua-compat/aevum_lua.h
+	mkdir -p $(dir $@)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -include upstream/lua-compat/aevum_lua.h \
+	    -I$(LUA64_DIR) -c $< -o $@
+
+build/lua-native64/lauxlib.o: upstream/lua-compat/lauxlib64.c upstream/lua-compat/aevum_lua.h
+	mkdir -p $(dir $@)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -include upstream/lua-compat/aevum_lua.h \
+	    -I$(LUA64_DIR) -c $< -o $@
+
+$(B64)/context64.o: src/kernel64/context64.S | $(B64)
+	$(CC) $(FLAGS64) -c $< -o $@
+
+$(B64)/libc64.o: src/kernel64/libc64.c | $(B64)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -Iupstream/quickjs -c $< -o $@
+
+$(B64)/lua_platform64.o: src/kernel64/lua_platform64.c | $(B64)
+	$(CC) $(FLAGS64) -MMD -MP -c $< -o $@
+
+$(B64)/lua_terminal64.o: src/kernel64/lua_terminal64.c | $(B64)
+	$(CC) $(FLAGS64) -MMD -MP \
+	    -I$(LUA64_DIR) -c $< -o $@
+
+.PHONY: lua64
+
+lua64: $(LUA64_OBJECTS)
+	@echo "[OK] Native Lua built"
+
+
+
+# Native executable and process infrastructure
+
+OBJECTS64 += $(B64)/vfs64.o
+OBJECTS64 += $(B64)/stdio64.o
+OBJECTS64 += $(B64)/pipe64.o
+OBJECTS64 += $(B64)/process64.o
+OBJECTS64 += $(B64)/process_io64.o
+OBJECTS64 += $(B64)/process_switch64.o
+OBJECTS64 += $(B64)/elf_image64.o
+
+$(B64)/process_switch64.o: src/kernel64/process_switch64.S | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+
+
+
+# AevumOS native userspace milestone
+OBJECTS64 += $(addprefix $(B64)/,cpu_tables64.o idt64.o exception64.o exception_entry64.o user_cpu64.o user_space64.o user_run64.o)
+
+$(B64)/exception_entry64.o: src/kernel64/exception_entry64.S | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+
+$(B64)/user_cpu64.o: src/kernel64/user_cpu64.S | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+
+AEVUM_FIXTURES64 := $(addprefix build/apps64/,HELLO.AEV UD.AEV KREAD.AEV CODEWRITE.AEV STACKNX.AEV BADPTR.AEV PORTIO.AEV DATA.AEV PIPE.AEV FOREIGN.AEV RUNTIME.AEV EXEC.AEV SIGNAL.AEV IO.AEV STAGE4.AEV)
+
+.PHONY: aevum_apps64
+aevum_apps64: $(AEVUM_FIXTURES64)
+	@echo "[OK] Native .AEV fixtures built"
+
+define AEVUM_FIXTURE_RULE
+build/apps64/$(1).AEV: sdk/aevum64/tests/native.S sdk/aevum64/application.ld sdk/aevum64/mark-abi.py
+	mkdir -p build/apps64
+	$$(CC) $$(CORE64) -DCASE=$(2) -c $$< -o build/apps64/$(1).o
+	$$(LD) -m elf_x86_64 -nostdlib -T sdk/aevum64/application.ld build/apps64/$(1).o -o $$@
+	python3 sdk/aevum64/mark-abi.py $$@
+endef
+
+$(eval $(call AEVUM_FIXTURE_RULE,HELLO,0))
+$(eval $(call AEVUM_FIXTURE_RULE,UD,1))
+$(eval $(call AEVUM_FIXTURE_RULE,KREAD,2))
+$(eval $(call AEVUM_FIXTURE_RULE,CODEWRITE,3))
+$(eval $(call AEVUM_FIXTURE_RULE,STACKNX,4))
+$(eval $(call AEVUM_FIXTURE_RULE,BADPTR,5))
+$(eval $(call AEVUM_FIXTURE_RULE,PORTIO,6))
+$(eval $(call AEVUM_FIXTURE_RULE,DATA,7))
+$(eval $(call AEVUM_FIXTURE_RULE,PIPE,8))
+$(eval $(call AEVUM_FIXTURE_RULE,FOREIGN,9))
+
+$(B64)/user_fixtures64.o: src/kernel64/user_fixtures64.S $(AEVUM_FIXTURES64) | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+
+$(B64)/main-userspace-test.o: src/kernel64/main.c | $(B64)
+	$(CC) $(CORE64) -DAEVUM_USERSPACE_SELFTEST -MMD -MP \
+	    -Iupstream/bearssl/inc -Iupstream/lexbor/source -c $< -o $@
+
+ifeq ($(USERSPACE_TEST64),1)
+OBJECTS64 := $(filter-out $(B64)/main-uefi.o,$(OBJECTS64))
+OBJECTS64 += $(B64)/main-userspace-test.o $(B64)/user_selftest64.o $(B64)/user_fixtures64.o
+endif
+
+
+
+# AevumOS C SDK milestone
+AEVUM_SDK64 := sdk/aevum64
+AEVUM_LIB64 := build/bash64/sdk
+AEVUM_SDK_HEADERS64 := $(wildcard $(AEVUM_SDK64)/include/*.h $(AEVUM_SDK64)/include/sys/*.h)
+AEVUM_COBJS64 := $(addprefix $(AEVUM_LIB64)/,runtime.o alloc.o stdio.o signal.o extra.o io.o stage4.o)
+
+$(AEVUM_LIB64)/%.o: $(AEVUM_SDK64)/libc/%.c $(AEVUM_SDK_HEADERS64) $(AEVUM_SDK64)/aevum-cc
+	mkdir -p $(AEVUM_LIB64)
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc -c $< -o $@
+
+$(AEVUM_LIB64)/crt0.o: $(AEVUM_SDK64)/libc/crt0.S $(AEVUM_SDK64)/include/setjmp.h $(AEVUM_SDK64)/aevum-cc
+	mkdir -p $(AEVUM_LIB64)
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc -c $< -o $@
+
+$(AEVUM_LIB64)/libaevum.a: $(AEVUM_COBJS64)
+	$(AR) rcs $@ $^
+
+.PHONY: aevum_sdk64
+aevum_sdk64: $(AEVUM_LIB64)/crt0.o $(AEVUM_LIB64)/libaevum.a
+
+build/apps64/RUNTIME.AEV: $(AEVUM_SDK64)/tests/runtime.c $(AEVUM_LIB64)/crt0.o $(AEVUM_LIB64)/libaevum.a $(AEVUM_SDK64)/application.ld
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc $< -o $@
+
+build/apps64/EXEC.AEV: $(AEVUM_SDK64)/tests/exec.c $(AEVUM_LIB64)/crt0.o $(AEVUM_LIB64)/libaevum.a $(AEVUM_SDK64)/application.ld
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc $< -o $@
+
+$(B64)/user_run64.o: src/kernel64/user_proc64.inc
+
+
+# Aevum native signal regression
+build/apps64/SIGNAL.AEV: $(AEVUM_SDK64)/tests/signal.c $(AEVUM_LIB64)/crt0.o $(AEVUM_LIB64)/libaevum.a $(AEVUM_SDK64)/application.ld
+	mkdir -p $(dir $@)
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc $< -o $@
+
+$(B64)/user_run64.o: src/kernel64/user_signal64.inc src/kernel64/aevum_signal_numbers64.h
+
+build/apps64/IO.AEV: $(AEVUM_SDK64)/tests/io.c $(AEVUM_LIB64)/crt0.o $(AEVUM_LIB64)/libaevum.a $(AEVUM_SDK64)/application.ld
+	mkdir -p $(dir $@)
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc $< -o $@
+
+$(B64)/user_run64.o: src/kernel64/user_io64.inc src/kernel64/aevum_ioabi.h
+$(B64)/vfs64.o $(B64)/media_fs64.o: src/kernel64/aevum_ioabi.h
+
+build/apps64/STAGE4.AEV: $(AEVUM_SDK64)/tests/stage4.c $(AEVUM_LIB64)/crt0.o $(AEVUM_LIB64)/libaevum.a $(AEVUM_SDK64)/application.ld
+	mkdir -p $(dir $@)
+	AEVUM_LIBDIR=$(abspath $(AEVUM_LIB64)) $(AEVUM_SDK64)/aevum-cc $< -o $@
+
+$(B64)/user_run64.o: src/kernel64/user_stage4.inc src/kernel64/aevum_stage4.h
+$(B64)/vfs64.o $(B64)/media_fs64.o: src/kernel64/aevum_stage4.h
+
+# Stage 9 native desktop shell (existing genuine AEV executable).
+OBJECTS64 += $(B64)/desktop_bash_blob64.o
+$(B64)/desktop_bash_blob64.o: src/kernel64/desktop_bash_blob64.S build/apps64/BASH.AEV | $(B64)
+	$(CC) $(CORE64) -c $< -o $@
+$(B64)/main-uefi.o $(B64)/main-userspace-test.o: src/kernel64/desktop_bash64.inc src/kernel64/user_run64.h
+$(B64)/user_selftest64.o: src/kernel64/bash_selftest64.inc
+build64: $(OBJECTS64) build/lib/bearssl64.a lexbor64
+	@set -e; \
+	lib=$$(find build/lexbor64 -name liblexbor_static.a -print -quit); \
+	test -n "$$lib"; \
+	$(LD) -m elf_x86_64 -nostdlib --gc-sections -u user_init64 -u user_run64 -u elf64_load_file64 -u elf64_stack64 -u elf64_release64 -u process_spawn64 -u process_step64 -u process_wait64 -u process_read64 -u process_write64 -u vfs_open64 -u vfs_pipe64 -u vfs_dup64 -u vfs_dup2_64 -u vfs_seek64 -u vfs_terminal_init64 -u stdio_bind64 \
+	    -T boot/x86_64/linker.ld \
+	    $(OBJECTS64) build/lib/bearssl64.a "$$lib" \
+	    -o $(B64)/kernel-uefi64.bin
+	bash scripts/build-uefi64.sh
+	@echo "[OK] AevumOS 64-bit built"
+
+run64: build64
+	bash scripts/run64.sh
+
+install64 pc: build64
+	bash scripts/install64.sh
+
+clean64:
+	rm -rf build/x86_64 build/lexbor64 \
+	    build/bearssl64 build/uefi64 \
+	    build/hardware64-boot
+	rm -f build/lib/bearssl64.a \
+	    build/images/aevum64-hardware.img
+
+-include $(OBJECTS64:.o=.d)
+-include $(BEAR64_OBJECTS:.o=.d)
+
+

@@ -16,11 +16,3 @@ Lua 5.5.1
 
 Lua is compiled into Astra. Bash and TinyCC are source-only port inputs and
 are not executable inside Astra. No host execution bridge is used.
-
-QuickJS 2026-06-04
-  URL: https://bellard.org/quickjs/quickjs-2026-06-04.tar.xz
-  SHA-256: b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a
-  Tree: upstream/quickjs-2026-06-04
-  License: MIT (retained in tree)
-  Port patch: disable OS-thread-dependent CONFIG_ATOMICS under __astra__.
-  Compiled into Astra's native browser; see docs/javascript.md for limits.

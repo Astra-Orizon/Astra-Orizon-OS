@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sdk=$(cd "$(dirname "$0")" && pwd)
+: "${AEVUM_LIBDIR:=$sdk/../../build/bash64/sdk}"
+cc=${AEVUM_HOST_CC:-gcc}
+internal=$("$cc" -print-file-name=include)
+args=(-m64 -O2 -mcmodel=large -ffreestanding -fno-builtin -fno-pie -fno-pic -fno-stack-protector -mno-red-zone -msse2 -mno-avx -mno-avx2 -mno-fma -ffunction-sections -fdata-sections -nostdinc -isystem "$internal" -I"$sdk/include" -D__aevumos__=1 -U__linux__ -U__linux -Ulinux -U__gnu_linux__)
+if [[ $# == 1 ]]; then
+    case "$1" in --version|-v|-dump*|-print*) exec "$cc" "$@";; esac
+fi
+# Resolve Bash's own archives without searching any host library directories.
+normalized=()
+for arg in "$@"; do
+    case "$arg" in
+        -lbuiltins|-lsh|-lglob|-ltilde|-ltermcap|-lreadline|-lhistory|-lmalloc)
+            name=${arg#-l}
+            archive=""
+            if [[ -n ${AEVUM_BASH_OBJ:-} ]]; then
+                for dir in builtins lib/sh lib/glob lib/tilde lib/termcap lib/readline lib/malloc; do
+                    file="$AEVUM_BASH_OBJ/$dir/lib$name.a"
+                    if [[ -f $file ]]; then archive=$file;break;fi
+                done
+            fi
+            [[ -n $archive ]] || { echo "Missing native Bash archive: $arg" >&2;exit 1; }
+            normalized+=("$archive");;
+        *) normalized+=("$arg");;
+    esac
+done
+set -- "${normalized[@]}"
+link=1; output=a.out; prev=""
+for a in "$@"; do
+    # Never satisfy a target configure probe by linking a host library.
+    case "$a" in
+        -lgcc) ;;
+        -l*|-Wl,*-l*|-pthread|/usr/lib/*|/lib/*|/usr/include/*|-I/usr/include*|-L/usr/lib*|-L/lib*)
+            echo "AevumOS SDK: unavailable target library/header: $a" >&2
+            exit 1;;
+    esac
+    case "$a" in -c|-S|-E|-M|-MM|-fsyntax-only) link=0;; esac
+    if [[ $prev == -o ]]; then output=$a; fi
+    prev=$a
+done
+if (( ! link )); then exec "$cc" "${args[@]}" "$@"; fi
+"$cc" "${args[@]}" -nostdlib -static -no-pie -Wl,--build-id=none,--gc-sections -Wl,-T,"$sdk/application.ld" "$AEVUM_LIBDIR/crt0.o" "$@" "$AEVUM_LIBDIR/libaevum.a" -lgcc
+python3 "$sdk/mark-abi.py" "$output"

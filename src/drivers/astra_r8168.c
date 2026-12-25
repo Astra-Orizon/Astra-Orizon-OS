@@ -85,13 +85,28 @@ int astra_r8168_init(unsigned int mmio,unsigned char mac[6]){
     barrier();w32(0xE8,0);w32(0xE4,(u32)rx_desc);w32(0x24,0);w32(0x20,(u32)tx_desc);
     w32(0x44,0x0000E70Eu);w32(0x40,0x03000700u);w8(0xEC,0x3F);
     w32(0x08,0xffffffffu);w32(0x0C,0xffffffffu);
-    w8(0x37,0x0C);w8(0x50,0);if((r8(0x37)&0x0C)!=0x0C){rtl_debug=-102;return 0;}rtl_debug=(int)mac_version;return 1;}
+    
+    /* Restore the controller's native MAC address. */
+    w32(0x04,(u32)mac[4]|((u32)mac[5]<<8));
+    (void)r32(0x04);
+
+    w32(0x00,(u32)mac[0]|
+        ((u32)mac[1]<<8)|
+        ((u32)mac[2]<<16)|
+        ((u32)mac[3]<<24));
+    (void)r32(0x00);
+
+    w8(0x37,0x0C);
+    w32(0x44,0x0000E70Eu);
+    (void)r32(0x44);
+    w8(0x50,0);
+if((r8(0x37)&0x0C)!=0x0C){rtl_debug=-102;return 0;}rtl_debug=(int)mac_version;return 1;}
 
 void astra_r8168_send(const unsigned char*frame,unsigned int length){
-    if(!base||!frame)return;if(length<60)length=60;if(length>BUF_SIZE)return;
+    if(!base||!frame)return;if(length>BUF_SIZE)return;unsigned int wire_length=length<60?60:length;
     rtl_desc_t*d=&tx_desc[tx_index];for(u32 t=0;t<1000000u&&(d->opts1&OWN);t++);
-    if(d->opts1&OWN)return;copy(tx_buf[tx_index],frame,length);barrier();
-    d->opts2=0;d->opts1=OWN|FS|LS|length|(tx_index==TX_COUNT-1?EOR:0);barrier();w8(0x38,0x40);
+    if(d->opts1&OWN)return;copy(tx_buf[tx_index],frame,length);zero(tx_buf[tx_index]+length,wire_length-length);barrier();
+    d->opts2=0;d->opts1=OWN|FS|LS|wire_length|(tx_index==TX_COUNT-1?EOR:0);barrier();w8(0x38,0x40);
     tx_index=(tx_index+1u)%TX_COUNT;tx_packets++;}
 
 unsigned short astra_r8168_recv(unsigned char*frame,unsigned short maximum){

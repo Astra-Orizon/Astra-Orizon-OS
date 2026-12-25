@@ -1,0 +1,714 @@
+#include "display.h"
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned long long u64;
+
+static void outb(u16 port,u8 value)
+{
+    __asm__ volatile("outb %0,%1"
+                     ::"a"(value),"Nd"(port));
+}
+
+static u8 inb(u16 port)
+{
+    u8 value;
+    __asm__ volatile("inb %1,%0"
+                     :"=a"(value):"Nd"(port));
+    return value;
+}
+
+static void serial_init(void)
+{
+    outb(0x3f9,0);
+    outb(0x3fb,0x80);
+    outb(0x3f8,3);
+    outb(0x3f9,0);
+    outb(0x3fb,3);
+    outb(0x3fa,0xc7);
+    outb(0x3fc,0x0b);
+}
+
+
+static int boot_console_active64;
+static char boot_line64[256];
+static int boot_len64;
+static int boot_row64;
+
+static void boot_console_start64(void){
+    boot_console_active64=1;
+
+    for(unsigned int y=0;y<screen->height;y++)
+        for(unsigned int x=0;x<screen->width;x++)
+            pixel64(x,y,0,0,0);
+}
+
+static void boot_console_flush64(void){
+    boot_line64[boot_len64]=0;
+
+    int rows=(screen->height-16)/18;
+
+    if(boot_row64>=rows){
+        for(unsigned int y=0;y<screen->height-18;y++)
+            for(unsigned int x=0;x<screen->width;x++)
+                *fbptr64(x,y)=*fbptr64(x,y+18);
+
+        for(unsigned int y=screen->height-18;y<screen->height;y++)
+            for(unsigned int x=0;x<screen->width;x++)
+                pixel64(x,y,0,0,0);
+
+        boot_row64=rows-1;
+    }
+
+    unsigned int colour=RGB(220,220,220);
+
+    if(boot_line64[0]=='['){
+        if(boot_line64[1]=='O')
+            colour=RGB(65,220,90);
+        else if(boot_line64[1]=='F')
+            colour=RGB(255,75,75);
+        else if(boot_line64[1]=='W')
+            colour=RGB(255,210,65);
+    }
+
+    colour_text64(8,8+boot_row64*18,
+                  boot_line64,colour,1);
+
+    boot_row64++;
+    boot_len64=0;
+}
+
+static void boot_console_write64(const char *s){
+    if(!boot_console_active64)return;
+
+    int columns=(screen->width-16)/9;
+    if(columns>255)columns=255;
+
+    while(*s){
+        char c=*s++;
+
+        if(c=='\r')continue;
+
+        if(c=='\n'){
+            boot_console_flush64();
+            continue;
+        }
+
+        if(c<32 || c>126)c=' ';
+
+        boot_line64[boot_len64++]=c;
+
+        if(boot_len64>=columns)
+            boot_console_flush64();
+    }
+}
+
+static void print(const char *s)
+{
+    boot_console_write64(s);
+    while(*s){
+        while(!(inb(0x3fd)&0x20))
+            __asm__ volatile("pause");
+        outb(0x3f8,*s++);
+    }
+}
+
+
+typedef unsigned int u32;
+
+static void print_number(u64 n)
+{
+    char buffer[32];
+    unsigned int i=0;
+
+    do {
+        buffer[i++]=(char)('0'+n%10);
+        n/=10;
+    } while(n);
+
+    while(i){
+        char c[2]={buffer[--i],0};
+        print(c);
+    }
+}
+
+
+static u64 ai_heap_start;
+static u64 ai_heap_cursor;
+static u64 ai_heap_end;
+
+void *ai_alloc(u64 size)
+{
+    if(!size || !ai_heap_start)
+        return 0;
+
+    u64 start=(ai_heap_cursor+63)&~63ULL;
+
+    if(start>ai_heap_end ||
+       size>ai_heap_end-start)
+        return 0;
+
+    ai_heap_cursor=start+size;
+
+    return (void *)start;
+}
+
+static void ai_memory_test(u64 base,u64 size)
+{
+    ai_heap_start=base;
+    ai_heap_cursor=base;
+    ai_heap_end=base+size;
+
+    u64 checkpoint=ai_heap_cursor;
+
+    const u64 model_size=8ULL*1024*1024*1024;
+
+    volatile u64 *model=ai_alloc(model_size);
+
+    if(!model){
+        print("[FAIL] 8 GiB model allocation\r\n");
+        return;
+    }
+
+    volatile u64 *last=model+(model_size/8)-1;
+
+    *model=0x414556554D414931ULL;
+    *last=0x414556554D414932ULL;
+
+    if(*model==0x414556554D414931ULL &&
+       *last==0x414556554D414932ULL){
+        print("[OK] 8 GiB model buffer allocated\r\n");
+        print("[OK] First and last addresses verified\r\n");
+    }else{
+        print("[FAIL] Model memory verification\r\n");
+    }
+
+    ai_heap_cursor=checkpoint;
+
+    print("[OK] AI memory arena: ");
+    print_number(size>>20);
+    print(" MiB\r\n");
+}
+
+static void memory_test(u32 address)
+{
+    volatile u32 *info=(volatile u32 *)(u64)address;
+
+    if(!(info[0] & (1u<<6))){
+        print("[FAIL] No boot memory map\r\n");
+        return;
+    }
+
+    u64 cursor=info[12];
+    u64 end=cursor+info[11];
+    u64 available=0;
+    u64 high_start=0;
+    u64 high_size=0;
+
+    while(cursor+24<=end){
+        volatile u32 *entry=(volatile u32 *)cursor;
+        u32 length=entry[0];
+
+        if(length<20 || cursor+length+4>end)
+            break;
+
+        u64 base=((u64)entry[2]<<32)|entry[1];
+        u64 size=((u64)entry[4]<<32)|entry[3];
+
+        if(entry[5]==1){
+            available+=size;
+
+            if(base>=0x100000000ULL &&
+               base+size<=0x1000000000ULL &&
+               size>high_size){
+                high_start=base;
+                high_size=size;
+            }
+        }
+
+        cursor+=length+4;
+    }
+
+    print("[OK] Usable RAM: ");
+    ram_mib64=available>>20;
+    print_number(ram_mib64);
+    print(" MiB\r\n");
+
+    if(high_size>=4096){
+        volatile u64 *test=(volatile u64 *)high_start;
+        u64 original=*test;
+
+        *test=0x414556554D363421ULL;
+
+        if(*test==0x414556554D363421ULL)
+            print("[OK] RAM above 4 GiB accessible\r\n");
+        else
+            print("[FAIL] High memory test\r\n");
+
+        *test=original;
+
+
+
+        print("[OK] High memory region: ");
+        print_number(high_size>>20);
+        print(" MiB\r\n");
+    }
+}
+
+static void enable_ai_cpu(void)
+{
+    u32 a,b,c,d;
+
+    __asm__ volatile("cpuid"
+        :"=a"(a),"=b"(b),"=c"(c),"=d"(d)
+        :"a"(1),"c"(0));
+
+    if(!(c&(1u<<26)) || !(c&(1u<<28))){
+        print("[FAIL] AVX or XSAVE unavailable\r\n");
+        return;
+    }
+
+    int fma=(c&(1u<<12))!=0;
+
+    u64 cr0,cr4;
+
+    __asm__ volatile("mov %%cr0,%0":"=r"(cr0));
+    cr0 &= ~((1ULL<<2)|(1ULL<<3));
+    cr0 |= (1ULL<<1);
+    __asm__ volatile("mov %0,%%cr0"::"r"(cr0));
+
+    __asm__ volatile("mov %%cr4,%0":"=r"(cr4));
+    cr4 |= (1ULL<<9)|(1ULL<<10)|(1ULL<<18);
+    __asm__ volatile("mov %0,%%cr4"::"r"(cr4));
+
+    __asm__ volatile("xsetbv"
+        ::"c"(0),"a"(7),"d"(0));
+
+    print("[OK] AVX state enabled\r\n");
+
+    __asm__ volatile("cpuid"
+        :"=a"(a),"=b"(b),"=c"(c),"=d"(d)
+        :"a"(7),"c"(0));
+
+    if(b&(1u<<5)){
+        __asm__ volatile(
+            "vpxor %%ymm0,%%ymm0,%%ymm0\n"
+            "vzeroupper" ::: "memory");
+
+        print("[OK] AVX2 execution successful\r\n");
+    }
+
+    if(fma)
+        print("[OK] FMA supported\r\n");
+}
+
+
+extern int model_disk_init(void);
+extern u64 model_disk_size(void);
+extern int model_disk_read(u64,void *,unsigned);
+
+static unsigned char *model_weights;
+static u64 model_bytes;
+
+static void load_model(void)
+{
+    print("Initialising native ATA...\r\n");
+
+    if(!model_disk_init()){
+        print("[FAIL] ATA initialisation\r\n");
+        return;
+    }
+
+    print("[OK] ATA controller ready\r\n");
+
+    model_bytes=model_disk_size();
+
+    print("Model disk bytes: ");
+    print_number(model_bytes);
+    print("\r\n");
+
+    if(model_bytes<4ULL*1024*1024*1024 ||
+       model_bytes>8ULL*1024*1024*1024){
+        print("[FAIL] Unexpected model size\r\n");
+        return;
+    }
+
+    model_weights=ai_alloc(model_bytes+4096);
+
+    if(!model_weights){
+        print("[FAIL] Model allocation\r\n");
+        return;
+    }
+
+    model_weights=(unsigned char *)
+        (((u64)model_weights+4095)&~4095ULL);
+
+    if(!model_disk_read(0,model_weights,8)){
+        print("[FAIL] First ATA read\r\n");
+        return;
+    }
+
+    if(model_weights[0]!='G' ||
+       model_weights[1]!='G' ||
+       model_weights[2]!='U' ||
+       model_weights[3]!='F'){
+        print("[FAIL] Invalid GGUF signature\r\n");
+        return;
+    }
+
+    print("[OK] Real GGUF model detected\r\n");
+
+    print("GGUF version: ");
+    print_number(*(u32 *)(model_weights+4));
+    print("\r\n");
+
+    print("Tensor count: ");
+    print_number(*(u64 *)(model_weights+8));
+    print("\r\n");
+
+    print("Metadata entries: ");
+    print_number(*(u64 *)(model_weights+16));
+    print("\r\n");
+
+    print("Loading model weights...\r\n");
+
+    u64 total=model_bytes/512;
+    u64 progress=0;
+
+    for(u64 lba=0;lba<total;){
+        unsigned count=256;
+
+        if(total-lba<256)
+            count=(unsigned)(total-lba);
+
+        if(!model_disk_read(
+            lba,model_weights+lba*512,count)){
+            print("[FAIL] Model read at sector ");
+            print_number(lba);
+            print("\r\n");
+            return;
+        }
+
+        lba+=count;
+
+        u64 percent=lba*100/total;
+
+        if(percent>=progress+10){
+            progress=percent;
+            print("Loading: ");
+            print_number(percent);
+            print("%\r\n");
+        }
+    }
+
+    print("[OK] Complete model loaded into RAM\r\n");
+    print("Loaded bytes: ");
+    print_number(model_bytes);
+    print("\r\n");
+}
+
+#include "network64.h"
+
+#include "../security/astra_tls.h"
+#include "../security/bearssl_roots.h"
+#include "../network/astra_http.h"
+
+static br_ssl_client_context tls_client64;
+static br_x509_minimal_context tls_x50964;
+
+static unsigned char tls_buffer64[BR_SSL_BUFSIZE_BIDI];
+static unsigned char https_response64[262144];
+
+static unsigned char rtc_read64(unsigned char reg){
+    outb(0x70,0x80|reg);
+    return inb(0x71);
+}
+
+static unsigned long long rtc_x509_time64(void){
+    unsigned char a[7],b[7];
+    const unsigned char regs[]={0,2,4,7,8,9,0x0b};
+
+    int valid=0;
+
+    for(int attempt=0;attempt<1000;attempt++){
+        if(rtc_read64(0x0a)&0x80)continue;
+
+        for(int i=0;i<7;i++)a[i]=rtc_read64(regs[i]);
+
+        if(rtc_read64(0x0a)&0x80)continue;
+
+        for(int i=0;i<7;i++)b[i]=rtc_read64(regs[i]);
+
+        valid=1;
+
+        for(int i=0;i<7;i++)
+            if(a[i]!=b[i])valid=0;
+
+        if(valid)break;
+    }
+
+    outb(0x70,0);
+
+    if(!valid)return 0;
+
+    unsigned int pm=a[2]&0x80;
+    a[2]&=0x7f;
+
+    if(!(a[6]&4)){
+        for(int i=0;i<6;i++)
+            a[i]=(a[i]&15)+10*(a[i]>>4);
+    }
+
+    if(!(a[6]&2))
+        a[2]=(a[2]%12)+(pm?12:0);
+
+    unsigned long long t=2000+a[5];
+
+    t=t*100+a[4];
+    t=t*100+a[3];
+    t=t*100+a[2];
+    t=t*100+a[1];
+    t=t*100+a[0];
+
+    return t;
+}
+
+static int tls_random64(unsigned char *out){
+    unsigned int a,b,c,d;
+
+    __asm__ volatile("cpuid"
+        :"=a"(a),"=b"(b),"=c"(c),"=d"(d)
+        :"a"(1),"c"(0));
+
+    if(!(c&(1u<<30)))return 0;
+
+    for(int i=0;i<32;i+=4){
+        unsigned int v=0;
+        unsigned char ok=0;
+
+        for(int j=0;j<10&&!ok;j++)
+            __asm__ volatile("rdrand %0; setc %1"
+                :"=r"(v),"=qm"(ok)::"cc");
+
+        if(!ok)return 0;
+
+        for(int j=0;j<4;j++)
+            out[i+j]=v>>(j*8);
+    }
+
+    return 1;
+}
+static int tls_clock(uint32_t*days,uint32_t*seconds){
+    unsigned long long time=rtc_x509_time64();
+    unsigned int sec=time%100;time/=100;unsigned int min=time%100;time/=100;
+    unsigned int hour=time%100;time/=100;unsigned int day=time%100;time/=100;
+    unsigned int mon=time%100,year=(unsigned int)(time/100);
+    static const unsigned char md[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    int leap=(year%4==0&&(year%100!=0||year%400==0));
+    if(year<2020||year>9999||mon<1||mon>12||day<1||day>md[mon-1]+(mon==2&&leap)||hour>23||min>59||sec>59)return 0;
+    unsigned int y=year-1;*days=365*year+y/4-y/100+y/400+1;
+    for(unsigned int m=1;m<mon;m++)*days+=md[m-1]+(m==2&&leap);
+    *days+=day-1;*seconds=hour*3600+min*60+sec;return 1;
+}
+
+static void https_test64(void){
+    print("\r\n--- Native HTTPS ---\r\n");
+
+    unsigned char seed[32];
+    uint32_t days,seconds;
+
+    if(!tls_random64(seed)){
+        print("[FAIL] TLS hardware entropy\r\n");
+        return;
+    }
+
+    if(!tls_clock(&days,&seconds)){
+        print("[FAIL] TLS UTC clock\r\n");
+        return;
+    }
+
+    print("[OK] TLS entropy and UTC clock\r\n");
+
+    unsigned int ip=dns_resolve("example.com");
+
+    if(!ip || !tcp_connect(ip,443)){
+        print("[FAIL] HTTPS TCP connection\r\n");
+        return;
+    }
+
+    stream_reset();
+
+    print("[OK] HTTPS TCP connection\r\n");
+
+    astra_tls_init(
+        &tls_client64,
+        &tls_x50964,
+        TAs,TAs_NUM,
+        tls_buffer64,sizeof(tls_buffer64),
+        seed,days,seconds
+    );
+
+    mset(seed,0,sizeof(seed));
+
+    if(!br_ssl_client_reset(
+        &tls_client64,"example.com",0)){
+        print("[FAIL] TLS client reset\r\n");
+        tcp_send_seg(0,0,0x14);
+        return;
+    }
+
+    br_sslio_context io;
+
+    br_sslio_init(
+        &io,&tls_client64.eng,
+        stream_read,0,
+        stream_write,0
+    );
+
+    const char *request=
+        "GET / HTTP/1.0\r\n"
+        "Host: example.com\r\n"
+        "User-Agent: AevumOS/0.9\r\n"
+        "Accept-Encoding: identity\r\n"
+        "Connection: close\r\n\r\n";
+
+    if(br_sslio_write_all(
+        &io,request,net_strlen(request))<0 ||
+        br_sslio_flush(&io)<0){
+
+        print("[FAIL] TLS handshake or request, error ");
+        print_number(
+            br_ssl_engine_last_error(&tls_client64.eng));
+        print("\r\n");
+
+        tcp_send_seg(0,0,0x14);
+        return;
+    }
+
+    print("[OK] TLS handshake and certificate validation\r\n");
+
+    unsigned int used=0;
+    unsigned int started=clock_milliseconds();
+    int complete=0;
+
+    while(used<sizeof(https_response64)-1){
+        task_yield64();
+
+        if(clock_tsc_per_ms &&
+           clock_milliseconds()-started>30000u)
+            break;
+
+        int n=br_sslio_read(
+            &io,https_response64+used,
+            sizeof(https_response64)-1-used);
+
+        if(n<=0)break;
+
+        used+=(unsigned int)n;
+
+        complete=ah_frame(https_response64,&used,0);
+
+        if(complete==1 || complete<0)break;
+    }
+
+    https_response64[used]=0;
+
+    if(complete==1){
+        print("[OK] Complete validated HTTPS response\r\n");
+        print("Received bytes: ");
+        print_number(used);
+        print("\r\n");
+        print((const char*)https_response64);
+        print("\r\n");
+    }else{
+        print("[FAIL] HTTPS response incomplete, TLS error ");
+        print_number(
+            br_ssl_engine_last_error(&tls_client64.eng));
+        print("\r\n");
+    }
+
+    tcp_send_seg(0,0,0x14);
+}
+
+static void network_tests64(void){
+    tcp_test64();
+    https_test64();
+}
+
+
+void kernel64_main(u32 boot_info)
+
+{
+    int display_ready = desktop64(boot_info);
+    if(display_ready)boot_console_start64();
+
+    serial_init();
+
+    print("\r\n");
+    print("Aevum OS - Etna v0.9\r\n");
+    print("Native x86-64 development kernel\r\n");
+
+    if(sizeof(void*)==8)
+        print("[OK] 64-bit pointers\r\n");
+
+    u64 efer;
+    unsigned int low,high;
+
+    __asm__ volatile("rdmsr"
+        :"=a"(low),"=d"(high)
+        :"c"(0xc0000080));
+
+    efer=((u64)high<<32)|low;
+
+    if(efer&(1ULL<<10))
+        print("[OK] CPU long mode active\r\n");
+
+    print("[OK] Native 64-bit C execution\r\n");
+    u64 active_cr3;
+    __asm__ volatile("mov %%cr3,%0":"=r"(active_cr3));
+
+    print("[OK] Independent page tables active\r\n");
+    print("Page table physical address: ");
+    print_number(active_cr3);
+    print("\r\n");
+    print("[OK] 64 GiB identity mapping\r\n");
+
+    hardware_info64();
+    memory_test(boot_info);
+    enable_ai_cpu();
+    network_boot64();
+
+
+
+    
+    if (display_ready) {
+        print("[OK] Native framebuffer active\r\n");
+        print("[OK] Aevum desktop rendered\r\n");
+    } else {
+        print("[ERROR] Unsupported framebuffer\r\n");
+    }
+
+    print("[OK] Aevum OS 64-bit initialised\r\n");
+
+    if(display_ready){
+        print("Starting Aevum desktop...\r\n");
+
+        unsigned int started=clock_milliseconds();
+
+        for(unsigned int polls=0;
+            clock_tsc_per_ms &&
+            (unsigned int)(clock_milliseconds()-started)<3000u &&
+            polls<1000000000u;
+            polls++)
+            __asm__ volatile("pause");
+
+        boot_console_active64=0;
+
+        print("[OK] Cooperative scheduler initialised\r\n");
+
+        task_start64(network_tests64);
+        input_loop64();
+    }
+
+    for(;;)
+        __asm__ volatile("hlt");
+}

@@ -66,7 +66,8 @@ PROJECT_SCRIPT = r"""
   const candidates = [...document.querySelectorAll(
     'h1,h2,h3,p,li,a,button,input,textarea,select,label,[contenteditable],[role="button"],[role="link"],[role="textbox"],[role="heading"],[role="alert"]'
   )];
-  let output = '<!doctype html><html><head><title>' + esc(document.title || location.host) + '</title></head><body>';
+  let output = '<!doctype html><html><head><title>' + esc(document.title || location.host) + '</title>' +
+    '<style>html,body,button,input,textarea,select{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;}body{font-size:14px;line-height:1.35;}</style></head><body>';
   let emitted = 0;
   for (const element of candidates) {
     if (emitted >= 55 || !visible(element)) continue;

@@ -23,36 +23,44 @@ Node.js, or the optional WebKit service. Build this image with `WEB_COMPAT=0`.
 - Page scripts are separated so lexical declarations persist, while a
   trailing comment cannot swallow the next script. JSON script data is ignored.
 
-## Important limits
+## Browser API update
 
-This is a real JavaScript engine port, not a complete modern web browser.
-**ChatGPT's interactive website is not supported yet.** Module fetching/import
-resolution, a full DOM tree, element creation, browser event dispatch/timers,
-fetch/XHR, streams, storage, cookies/session integration and modern layout
-remain unfinished. Unsupported modules produce a browser status message.
+- Inline and external ES modules, relative imports, dynamic import, module caching,
+  `import.meta.url`, and top-level await run through QuickJS.
+- `EventTarget`, event listeners, capture/bubble dispatch, once/passive listeners,
+  cancellation, `onclick`, `CustomEvent`, and basic abort signals are available.
+- `setTimeout`, `setInterval`, cancellation, `queueMicrotask`, and `performance.now`
+  use the browser event loop and a calibrated clock.
+- Basic element/text/fragment creation, insertion/removal, IDs, text updates and
+  click dispatch connect to the existing renderer.
+- `fetch` supports GET with text/JSON responses, same-origin requests and a basic
+  Access-Control-Allow-Origin check. TLS validation and mixed-content blocking
+  remain enabled. Network I/O is synchronous internally.
+- Module pages receive DOMContentLoaded and load notifications.
 
-The browser currently emits text rows, not DOM nodes. Scripts run after the
-HTML rows are parsed; parser-blocking, async and defer scheduling are not yet
-implemented. Inline source is limited to 128 KiB total, external source to
-256 KiB per response, and a page to 32 classic scripts. Runtime errors appear
-in the browser and serial output; the engine does not emulate missing APIs.
+## Limits
 
-The initial Astra x87 math backend is not a correctly-rounded libm and has
-known limitations for extreme inputs. Date uses the UTC hardware clock with
-one-second precision. This port has not passed the full ECMAScript test262
-suite. Kernel-mode execution is not a security boundary against engine bugs.
+This remains a small browser implementation. ChatGPT's interactive website is
+not supported. Parsed HTML is still represented as rows, not a complete DOM tree;
+selectors, HTML fragment parsing, full attributes, layout, cookies, storage,
+POST requests, custom request headers, streaming and XHR remain incomplete.
+Scripts execute after HTML parsing rather than using browser-standard async/defer
+scheduling. Timer callbacks are bounded and microtasks drain after each tick.
+
+Source sizes, node counts and memory are bounded. Text rows hold 93 characters;
+JavaScript has a 4 MiB heap and 24 KiB stack budget. The x87 math backend has
+extreme-input limitations. This port has not passed the full test262 suite.
 
 ## Verification
 
-`make javascript-test WEB_COMPAT=0` builds and boots the actual i386 kernel
-under QEMU, with no network, disks or host runtime. The suite checks modern
-language features, DOM text and inline click handlers, async promise jobs,
-infinite-loop interruption, exceptions, repeated runtime creation/destruction,
-multiple HTML scripts, JSON data exclusion, and the disabled JavaScript setting.
+`make javascript-test` boots the guest and checks language features, imports,
+module caching, top-level await, timers, events, onclick cancellation, dynamic
+nodes, page-load events, exceptions and execution limits.
 
-The native JavaScript suite and existing native CSS suite passed on 2026-09-11.
-The UEFI hardware image also built successfully. These are integration checks,
-not a claim that arbitrary websites or ChatGPT sign-in work.
+`make javascript-network-test` adds a local HTTP fixture and verifies imported
+modules and JSON fetch through Astra's native guest network stack.
+`make css-test` checks the existing CSS renderer. Build with
+`make macos-uefi-image WEB_COMPAT=0` and launch with `Launch Astra.command`.
 
 ## Source provenance
 
@@ -63,3 +71,9 @@ SHA-256: `b376e839b322978313d929fd20663b11ba58b75df5a46c126dd19ea2fa70ad2a`
 The upstream MIT license remains in `upstream/quickjs-2026-06-04/LICENSE`.
 The only upstream change disables OS-thread-dependent Atomics when `__astra__`
 is defined. Astra's headers and adapters live in `src/runtime/javascript/`.
+
+## Optional Mac compatibility engine
+
+`Launch Astra.command` now starts WebKit on the Mac by default. Its cookie and
+JavaScript settings are applied by the service. Turn Compatibility engine off to
+use the native engine documented above. See [compatibility details](../tools/web-compat/README.md).

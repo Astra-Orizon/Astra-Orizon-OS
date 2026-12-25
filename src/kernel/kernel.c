@@ -25,8 +25,13 @@
 #include "astra_css.h"
 #include "astra_lua.h"
 #include "astra_xhci.h"
+#include "astra_nvme.h"
 #include "astra_r8168.h"
 #include "astra_native.h"
+#include "astra_font.h"
+#include "astra_html_entities.h"
+#include "../browser/astra_chromium_adapter.h"
+#include "../browser/astra_chromium_platform.h"
 
 /* =========================================================================
  * I/O
@@ -36,6 +41,9 @@
 #define ASTRA_VERSION "1.0"
 #define ASTRA_BROWSER_VERSION "1.0"
 #define ASTRA_DEVKIT_VERSION "0.2"
+#define UI_TEXT_W ASTRA_FONT_WIDTH
+#define UI_TEXT_H ASTRA_FONT_HEIGHT
+#define UI_LINE_H (ASTRA_FONT_HEIGHT + 2)
 
 /* Production Astra never delegates runtime work to its build host. */
 #ifndef ASTRA_HOST_BRIDGES
@@ -45,12 +53,13 @@
 #define ASTRA_BASH_VERSION "5.3.15"
 #define ASTRA_TINYCC_VERSION "0.9.28rc"
 #define ASTRA_LANGUAGE_RUNTIME_DOC "Lua and the trusted ELF32 bootstrap ABI run entirely inside Astra.\nA native Bash 5.3.15 compatibility runtime executes scripts, assignments, expansion, export and -c.\nThe complete GNU Bash executable still needs processes, POSIX syscalls and libc.\nAstra never sends programs to Linux or a host runtime.\n"
+#define ASTRA_UNUSED __attribute__((unused))
 
 static inline unsigned char inb(unsigned short p)
 {unsigned char r;__asm__ volatile("inb %1,%0":"=a"(r):"Nd"(p));return r;}
 static inline void outb(unsigned short p,unsigned char v)
 {__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p));}
-static inline unsigned short inw(unsigned short p)
+static inline ASTRA_UNUSED unsigned short inw(unsigned short p)
 {unsigned short r;__asm__ volatile("inw %1,%0":"=a"(r):"Nd"(p));return r;}
 static inline void outw(unsigned short p,unsigned short v)
 {__asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p));}
@@ -67,7 +76,7 @@ static inline void mmio_w32(unsigned int b,unsigned int o,unsigned int v)
 static void serial_init(void){
     outb(0x3F8+1,0x00);outb(0x3F8+3,0x80);outb(0x3F8+0,0x01);outb(0x3F8+1,0x00);
     outb(0x3F8+3,0x03);outb(0x3F8+2,0xC7);outb(0x3F8+4,0x0B);}
-static void serial_putc(char c){for(int t=0;t<100000&&!(inb(0x3F8+5)&0x20);t++);outb(0x3F8,c);}
+static void serial_putc(char c){for(int t=0;t<100000&&!(inb(0x3F8+5)&0x20);t++){}outb(0x3F8,c);}
 static void serial_puts(const char*s){while(*s){if(*s=='\n')serial_putc('\r');serial_putc(*s++);}}
 static void serial_putn(unsigned int n){char b[12];int i=0;if(!n){serial_putc('0');return;}while(n){b[i++]='0'+(n%10);n/=10;}while(i--)serial_putc(b[i]);}
 
@@ -107,14 +116,14 @@ static int scontainsi(const char*s,const char*needle){
     for(int i=0;s[i];i++)if(sneqi(s+i,needle,nl))return 1;
     return 0;}
 static int has_scheme(const char*s){return sneqi(s,"http://",7)||sneqi(s,"https://",8)||sneqi(s,"about:",6);}
-static int has_dot_or_slash(const char*s){for(int i=0;s[i];i++)if(s[i]=='.'||s[i]=='/')return 1;return 0;}
+static ASTRA_UNUSED int has_dot_or_slash(const char*s){for(int i=0;s[i];i++)if(s[i]=='.'||s[i]=='/')return 1;return 0;}
 static void mcpy(void*d,const void*s,unsigned int n){unsigned char*dd=(unsigned char*)d;const unsigned char*ss=(const unsigned char*)s;while(n--)*dd++=*ss++;}
 static void mset(void*d,unsigned char v,unsigned int n){unsigned char*dd=(unsigned char*)d;while(n--)*dd++=v;}
-static int mcmp(const void*a,const void*b,int n){const unsigned char*aa=(const unsigned char*)a,*bb=(const unsigned char*)b;for(int i=0;i<n;i++)if(aa[i]!=bb[i])return 0;return 1;}
+static ASTRA_UNUSED int mcmp(const void*a,const void*b,int n){const unsigned char*aa=(const unsigned char*)a,*bb=(const unsigned char*)b;for(int i=0;i<n;i++)if(aa[i]!=bb[i])return 0;return 1;}
 static int n2s(unsigned int n,char*b){if(!n){b[0]='0';b[1]=0;return 1;}char t[12];int i=0;while(n>0){t[i++]='0'+(n%10);n/=10;}int l=i;for(int j=0;j<i;j++)b[j]=t[i-1-j];b[i]=0;return l;}
-static int n2h(unsigned int n,char*b){/* hex */const char*hx="0123456789abcdef";int i=7;char t[9];t[8]=0;for(int k=0;k<8;k++){t[7-k]=hx[n&0xF];n>>=4;}/* strip leading zeros */int s=0;while(s<7&&t[s]=='0')s++;scpy(b,t+s,9-s);return slen(b);}
-static inline unsigned short hs(unsigned short v){return(unsigned short)((v>>8)|(v<<8));}
-static inline unsigned int hl(unsigned int v){return((v&0xFF)<<24)|((v>>8&0xFF)<<16)|((v>>16&0xFF)<<8)|(v>>24);}
+static int n2h(unsigned int n,char*b){/* hex */const char*hx="0123456789abcdef";char t[9];t[8]=0;for(int k=0;k<8;k++){t[7-k]=hx[n&0xF];n>>=4;}/* strip leading zeros */int s=0;while(s<7&&t[s]=='0')s++;scpy(b,t+s,9-s);return slen(b);}
+static inline ASTRA_UNUSED unsigned short hs(unsigned short v){return(unsigned short)((v>>8)|(v<<8));}
+static inline ASTRA_UNUSED unsigned int hl(unsigned int v){return((v&0xFF)<<24)|((v>>8&0xFF)<<16)|((v>>16&0xFF)<<8)|(v>>24);}
 
 /* =========================================================================
  * Screen modes
@@ -126,6 +135,8 @@ static inline unsigned int hl(unsigned int v){return((v&0xFF)<<24)|((v>>8&0xFF)<
 #define MODE_BROWSER  4
 #define MODE_NANO     5
 #define MODE_ORIZON   6
+#define MODE_HALL_OF_FAME 7
+static int hall_revealed=0;
 
 #define YIPYAP_URL "https://app.yip-yap.app/"
 #define ASTRA_BROWSER_HOME_URL "http://info.cern.ch/"
@@ -137,6 +148,8 @@ static int setting_javascript=1;
 static int setting_cookies=1;
 static int setting_web_compat=ASTRA_HOST_BRIDGES;
 static int settings_page=0;
+static int browser_settings_pending;
+static int browser_setting_row;
 static int setting_dark_mode=0;
 static int setting_reduce_motion=0;
 static int setting_accent=0;
@@ -180,14 +193,44 @@ static void blit(void){
     /* Never clear the whole physical framebuffer before repainting it.  GOP
      * memory is commonly uncached on real PCs; the old clear-then-scale path
      * exposed a visible black wipe which QEMU's fast virtual display hid. */
+    static unsigned int scaled_row[8192];
+    if(target_w>8192)return;
+
+    unsigned int last_sy=0xffffffffu;
+
     for(unsigned int y=0;y<target_h;y++){
         unsigned int sy=(y*BB_H)/target_h;
-        volatile unsigned int*dst=(volatile unsigned int*)(fb_real+(y+oy)*fb_pitch+ox*4);
-        const unsigned int*src=(const unsigned int*)(backbuf+sy*BB_W*4);
-        unsigned int sx=0,step=0;
-        for(unsigned int x=0;x<target_w;x++){
-            dst[x]=src[sx];step+=BB_W;
-            if(step>=target_w){step-=target_w;sx++;}}}
+        unsigned char*dst=
+            fb_real+(y+oy)*fb_pitch+ox*4;
+
+        if(sy!=last_sy){
+            const unsigned int*src=
+                (const unsigned int*)(backbuf+sy*BB_W*4);
+
+            unsigned int sx=0,step=0;
+
+            for(unsigned int x=0;x<target_w;x++){
+                scaled_row[x]=src[sx];
+                step+=BB_W;
+                while(step>=target_w){
+                    step-=target_w;
+                    sx++;
+                }
+            }
+
+            last_sy=sy;
+        }
+
+        unsigned int count=target_w;
+        const unsigned int*source=scaled_row;
+
+        __asm__ volatile(
+            "cld; rep movsl"
+            : "+D"(dst), "+S"(source), "+c"(count)
+            :
+            : "memory", "cc"
+        );
+    }
     /* The letterbox area is static, so clear it once and only after the new
      * desktop is already present. */
     if(!fb_bars_cleared){
@@ -199,80 +242,159 @@ static void blit(void){
         fb_bars_cleared=1;}}
 
 /* =========================================================================
- * Font 5x7
+ * Native bitmap font
  * ========================================================================= */
-static unsigned char frow(char c,int r){
-    if(c>='a'&&c<='z')c-=32;
-    switch(c){
-    case 'A':{unsigned char f[]={14,17,17,31,17,17,17};return f[r];}
-    case 'B':{unsigned char f[]={30,17,17,30,17,17,30};return f[r];}
-    case 'C':{unsigned char f[]={14,17,16,16,16,17,14};return f[r];}
-    case 'D':{unsigned char f[]={30,17,17,17,17,17,30};return f[r];}
-    case 'E':{unsigned char f[]={31,16,16,30,16,16,31};return f[r];}
-    case 'F':{unsigned char f[]={31,16,16,30,16,16,16};return f[r];}
-    case 'G':{unsigned char f[]={14,17,16,23,17,17,14};return f[r];}
-    case 'H':{unsigned char f[]={17,17,17,31,17,17,17};return f[r];}
-    case 'I':{unsigned char f[]={14,4,4,4,4,4,14};return f[r];}
-    case 'J':{unsigned char f[]={1,1,1,1,17,17,14};return f[r];}
-    case 'K':{unsigned char f[]={17,18,20,24,20,18,17};return f[r];}
-    case 'L':{unsigned char f[]={16,16,16,16,16,16,31};return f[r];}
-    case 'M':{unsigned char f[]={17,27,21,21,17,17,17};return f[r];}
-    case 'N':{unsigned char f[]={17,25,21,19,17,17,17};return f[r];}
-    case 'O':{unsigned char f[]={14,17,17,17,17,17,14};return f[r];}
-    case 'P':{unsigned char f[]={30,17,17,30,16,16,16};return f[r];}
-    case 'Q':{unsigned char f[]={14,17,17,17,21,18,13};return f[r];}
-    case 'R':{unsigned char f[]={30,17,17,30,20,18,17};return f[r];}
-    case 'S':{unsigned char f[]={15,16,16,14,1,1,30};return f[r];}
-    case 'T':{unsigned char f[]={31,4,4,4,4,4,4};return f[r];}
-    case 'U':{unsigned char f[]={17,17,17,17,17,17,14};return f[r];}
-    case 'V':{unsigned char f[]={17,17,17,17,17,10,4};return f[r];}
-    case 'W':{unsigned char f[]={17,17,17,21,21,21,10};return f[r];}
-    case 'X':{unsigned char f[]={17,17,10,4,10,17,17};return f[r];}
-    case 'Y':{unsigned char f[]={17,17,10,4,4,4,4};return f[r];}
-    case 'Z':{unsigned char f[]={31,1,2,4,8,16,31};return f[r];}
-    case '0':{unsigned char f[]={14,17,19,21,25,17,14};return f[r];}
-    case '1':{unsigned char f[]={4,12,4,4,4,4,14};return f[r];}
-    case '2':{unsigned char f[]={14,17,1,2,4,8,31};return f[r];}
-    case '3':{unsigned char f[]={30,1,1,14,1,1,30};return f[r];}
-    case '4':{unsigned char f[]={2,6,10,18,31,2,2};return f[r];}
-    case '5':{unsigned char f[]={31,16,16,30,1,1,30};return f[r];}
-    case '6':{unsigned char f[]={14,16,16,30,17,17,14};return f[r];}
-    case '7':{unsigned char f[]={31,1,2,4,8,8,8};return f[r];}
-    case '8':{unsigned char f[]={14,17,17,14,17,17,14};return f[r];}
-    case '9':{unsigned char f[]={14,17,17,15,1,1,14};return f[r];}
-    case ':':{unsigned char f[]={0,12,12,0,12,12,0};return f[r];}
-    case '.':{unsigned char f[]={0,0,0,0,0,12,12};return f[r];}
-    case ',':{unsigned char f[]={0,0,0,0,0,12,8};return f[r];}
-    case '/':{unsigned char f[]={1,1,2,4,8,16,16};return f[r];}
-    case '\\':{unsigned char f[]={16,16,8,4,2,1,1};return f[r];}
-    case '-':{unsigned char f[]={0,0,0,31,0,0,0};return f[r];}
-    case '_':{unsigned char f[]={0,0,0,0,0,0,31};return f[r];}
-    case '>':{unsigned char f[]={16,8,4,2,4,8,16};return f[r];}
-    case '<':{unsigned char f[]={1,2,4,8,4,2,1};return f[r];}
-    case '~':{unsigned char f[]={0,0,9,22,0,0,0};return f[r];}
-    case '|':{unsigned char f[]={4,4,4,4,4,4,4};return f[r];}
-    case '!':{unsigned char f[]={4,4,4,4,4,0,4};return f[r];}
-    case '?':{unsigned char f[]={14,17,1,2,4,0,4};return f[r];}
-    case '@':{unsigned char f[]={14,17,15,21,21,14,0};return f[r];}
-    case '#':{unsigned char f[]={10,10,31,10,31,10,10};return f[r];}
-    case '(':{unsigned char f[]={2,4,8,8,8,4,2};return f[r];}
-    case ')':{unsigned char f[]={8,4,2,2,2,4,8};return f[r];}
-    case '+':{unsigned char f[]={0,4,4,31,4,4,0};return f[r];}
-    case '=':{unsigned char f[]={0,0,31,0,31,0,0};return f[r];}
-    case '"':{unsigned char f[]={10,10,10,0,0,0,0};return f[r];}
-    case '\'':{unsigned char f[]={4,4,4,0,0,0,0};return f[r];}
-    case '%':{unsigned char f[]={17,9,4,4,18,17,0};return f[r];}
-    case '$':{unsigned char f[]={4,15,20,14,5,30,4};return f[r];}
-    case ' ':return 0;
-    default:{unsigned char f[]={31,17,1,2,4,0,4};return f[r];}}}
-static void dchar(int x,int y,char c,unsigned int col,int sc){
-    for(int r=0;r<7;r++){unsigned char b=frow(c,r);
-        for(int i=0;i<5;i++)if(b&(1<<(4-i)))fr(x+i*sc,y+r*sc,sc,sc,col);}}
+
+extern int aevum_play(void (*print)(const char *));
+
+
+static int video_active;
+static int video_closed;
+static int video_visible;
+static unsigned int video_activity;
+
+static void video_overlay(void);
+static void video_input(void);
+
+void aevum_video_begin(void){
+    video_active=1;
+    video_closed=0;
+    video_visible=1;
+    video_activity=0;
+}
+
+void aevum_video_finish(void){
+    video_active=0;
+    video_closed=0;
+}
+
+static unsigned char video_clip(int v)
+{
+    return v < 0 ? 0 : v > 255 ? 255 : v;
+}
+
+void aevum_video_frame(
+    const unsigned char *yuv,
+    unsigned int w,
+    unsigned int h)
+{
+    if (!w || !h || w > 1920 || h > 1088)
+        return;
+
+    unsigned char *old_dt = dt;
+    unsigned int old_dp = dp;
+    unsigned int old_dw = dw;
+    unsigned int old_dh = dh;
+
+    dt = backbuf;
+    dp = BB_W * 4;
+    dw = BB_W;
+    dh = BB_H;
+
+    const unsigned char *u = yuv + w * h;
+    const unsigned char *v = u + w * h / 4;
+
+    unsigned int xmap[640];
+    for(unsigned int x=0;x<640;x++)
+        xmap[x]=x*w/640;
+
+    for (unsigned int y = 0; y < BB_H; y++) {
+        unsigned int sy = y>=60 && y<420 ? (y-60)*h/360 : 0;
+        for (unsigned int x = 0; x < BB_W; x++) {
+
+            if (y < 60 || y >= 420) {
+                pp(x, y, 0);
+                continue;
+            }
+
+            unsigned int sx = xmap[x];
+
+
+            int Y = yuv[sy*w + sx] - 16;
+            int U = u[(sy/2)*(w/2) + sx/2] - 128;
+            int V = v[(sy/2)*(w/2) + sx/2] - 128;
+
+            pp(x, y, RGB(
+                video_clip((298*Y + 459*V + 128) >> 8),
+                video_clip((298*Y - 55*U - 136*V + 128) >> 8),
+                video_clip((298*Y + 541*U + 128) >> 8)));
+        }
+    }
+
+    video_input();
+    video_overlay();
+    blit();
+
+    dt = old_dt;
+    dp = old_dp;
+    dw = old_dw;
+    dh = old_dh;
+}
+
+
+#include "aevum_smooth_fonts.h"
+
+static int aevum_mono_font=0;
+
+static void aevum_alpha_pixel(
+    int x,int y,unsigned int color,unsigned int alpha
+){
+    if(!alpha||(unsigned)x>=dw||(unsigned)y>=dh)
+        return;
+
+    if(alpha==255){
+        pp(x,y,color);
+        return;
+    }
+
+    unsigned char *p=dt+(unsigned)y*dp+(unsigned)x*4;
+
+    for(unsigned int i=0;i<3;i++){
+        unsigned int fg=(color>>(i*8))&255;
+        p[i]=(fg*alpha+p[i]*(255-alpha)+127)/255;
+    }
+
+    p[3]=0;
+}
+
+static void dchar(
+    int x,int y,char c,unsigned int col,int sc
+){
+    unsigned int code=(unsigned char)c;
+
+    if(code<32||code>126)code='?';
+    code-=32;
+
+    if(sc<1)sc=1;
+    if(sc>3)sc=3;
+
+    const unsigned char *glyph;
+
+    if(aevum_mono_font){
+        glyph=sc==1?jetbrains_mono_1[code]:
+              sc==2?jetbrains_mono_2[code]:
+                    jetbrains_mono_3[code];
+    }else if(sc>1){
+        glyph=sc==2?inter_bold_2[code]:
+                    inter_bold_3[code];
+    }else{
+        glyph=inter_regular_1[code];
+    }
+
+    int w=9*sc,h=16*sc;
+
+    for(int yy=0;yy<h;yy++)
+        for(int xx=0;xx<w;xx++)
+            aevum_alpha_pixel(
+                x+xx,y+yy,col,glyph[yy*w+xx]
+            );
+}
+
 static void dtxt(int x,int y,const char*t,unsigned int col,int sc){
     /* Dense UI type: large labels use fewer framebuffer pixels so they read
      * more like a modern desktop font instead of enlarged bitmap lettering. */
     int glyph_sc=sc>1?sc-1:1;
-    while(*t){dchar(x,y,*t,col,glyph_sc);x+=6*glyph_sc;t++;}}
+    while(*t){dchar(x,y,*t,col,glyph_sc);x+=ASTRA_FONT_WIDTH*glyph_sc;t++;}}
 static void dnum(int x,int y,unsigned int n,unsigned int col,int sc){
     char b[12];n2s(n,b);dtxt(x,y,b,col,sc);}
 
@@ -301,7 +423,7 @@ static void cdraw(int x,int y){
  * ========================================================================= */
 static void vgafail(void){
     serial_puts("astra: framebuffer unavailable\n");
-    volatile char*v=(volatile char*)0xB8000;const char*m="ASTRA ORIZON: framebuffer unavailable";
+    volatile char*v=(volatile char*)0xB8000;const char*m="AEVUMOS: framebuffer unavailable";
     for(int i=0;i<80*25;i++){v[i*2]=' ';v[i*2+1]=0x4F;}
     for(int i=0;m[i];i++){v[i*2]=m[i];v[i*2+1]=0x4F;}while(1)__asm__("hlt");}
 
@@ -346,6 +468,14 @@ static char input_status[64]="Starting input";
 static char files_cwd[VFS_NAME_LEN*2]="/";
 static char files_entries[24][VFS_NAME_LEN+2];
 static int files_entry_count=0;
+static aevum_file_entry native_entries[24];
+static int native_offset=0;
+static int native_error=0;
+static int native_loaded=0;
+static char native_path[VFS_NAME_LEN*2]="";
+static char native_preview[513];
+static int native_preview_sel=-2;
+
 static int files_sel=-1;
 static int files_scroll=0;
 
@@ -1002,7 +1132,7 @@ static void run_script(vfs_file_t*f){
             if(c==0)break;}
         else line[lp++]=c;}}
 
-static void run_source(vfs_file_t*f,const char*name){
+static ASTRA_UNUSED void run_source(vfs_file_t*f,const char*name){
     const char*lang=dev_lang_for_name(name);
     char msg[96];dev_extract_first_string(f->data,msg,96);
     char line[128];int p=0;
@@ -1062,8 +1192,8 @@ static void tab_complete(void){
                         "ifconfig","whoami","hostname","open","yip-yap",
                         "messages","users","adduser","login","logout","su","profile","theme","chmod","stat",
                         "demo-cc","tcc","bash","lua","native-test","run","code","languages","devkit","apt","date",
-                        "free","df","ps","mount","which","dmesg","lspci","hwinfo","selftest","capabilities",
-                        "reboot","exit","browser","home",0};
+                        "free","df","ps","mount","which","dmesg","lspci","hwinfo","file","exe-info","anticheat","selftest","capabilities",
+                        "reboot","reset","exit","browser","home",0};
     char match[TERM_CMD_MAX]=""; int matches=0;
     if(ws==0){
         for(int i=0;cmds[i];i++){
@@ -1198,6 +1328,41 @@ static void cmd_grep(const char*needle,vfs_file_t*f){
 static void cmd_wc(vfs_file_t*f){
     unsigned int lines=0,words=0,bytes=0;int inword=0;for(int i=0;i<f->size;i++){char c=f->data[i];bytes++;if(c=='\n')lines++;if(c==' '||c=='\n'||c=='\t')inword=0;else if(!inword){inword=1;words++;}}
     char out[64],n[12];int p=0;n2s(lines,n);sadd(out,&p,64,n);sadd(out,&p,64," lines  ");n2s(words,n);sadd(out,&p,64,n);sadd(out,&p,64," words  ");n2s(bytes,n);sadd(out,&p,64,n);sadd(out,&p,64," bytes");tprintln(out);}
+
+/* Read-only PE/EXE identification. Astra never executes a Windows image. */
+static unsigned short exe_u16(const unsigned char*p){return (unsigned short)p[0]|((unsigned short)p[1]<<8);}
+static unsigned int exe_u32(const unsigned char*p){return (unsigned int)p[0]|((unsigned int)p[1]<<8)|((unsigned int)p[2]<<16)|((unsigned int)p[3]<<24);}
+static void cmd_file_info(vfs_file_t*f,const char*name){
+    if(!f){tprintln("file: no such file");return;}
+    if(f->size>=2&&f->data[0]=='M'&&f->data[1]=='Z'){
+        tprintln("Windows executable (PE/COFF) detected");
+        if(f->size<64){tprintln("PE header: truncated DOS header");return;}
+        unsigned int fsize=(unsigned int)f->size,peoff=exe_u32((const unsigned char*)f->data+0x3c);
+        if(peoff>fsize||fsize-peoff<24u||f->data[peoff]!='P'||f->data[peoff+1]!='E'||f->data[peoff+2]!=0||f->data[peoff+3]!=0){tprintln("PE header: invalid or incomplete");return;}
+        unsigned short machine=exe_u16((const unsigned char*)f->data+peoff+4),sections=exe_u16((const unsigned char*)f->data+peoff+6);
+        unsigned short opt=exe_u16((const unsigned char*)f->data+peoff+20);unsigned int entry=0;
+        if(fsize-peoff>=24u+opt&&opt>=2u)entry=exe_u32((const unsigned char*)f->data+peoff+24+16);
+        char line[96],n[12];int p=0;sadd(line,&p,96,"Machine: ");if(machine==0x14c)sadd(line,&p,96,"i386 (32-bit)");else if(machine==0x8664)sadd(line,&p,96,"x86-64 (64-bit)");else if(machine==0xaa64)sadd(line,&p,96,"ARM64");else{sadd(line,&p,96,"unknown 0x");n2h(machine,n);sadd(line,&p,96,n);}tprintln(line);
+        p=0;sadd(line,&p,96,"Sections: ");n2s(sections,n);sadd(line,&p,96,n);sadd(line,&p,96,"  Entry point: 0x");n2h(entry,n);sadd(line,&p,96,n);tprintln(line);
+        tprintln("Execution: blocked (Astra supports native scripts and ELF32 only)");
+        tprintln("Safety: inspect, quarantine, or delete this file; do not trust its name or icon.");
+        return;
+    }
+    if(f->size>=4&&f->data[0]==0x7f&&f->data[1]=='E'&&f->data[2]=='L'&&f->data[3]=='F'){
+        tprintln("ELF executable detected (read-only inspection)");
+        tprintln(f->size>4&&f->data[4]==1?"Format: 32-bit ELF":"Format: 64-bit or unknown ELF");
+        tprintln("Execution: allowed only through Astra's trusted ELF32 loader");return;
+    }
+    if(sends(name,".exe"))tprintln("File has .exe extension but is not a valid PE image");
+    else tprintln("Regular data or text file");
+}
+static void cmd_anticheat(void){
+    tprintln("Astra anti-cheat: local integrity guard");
+    tprintln("Status: active for Astra-native programs and RAM VFS files");
+    tprintln("Checks: executable type, owner/mode, protected paths, suspicious overwrite bursts");
+    tprintln("Windows anti-cheat drivers and kernel services are not loaded or emulated");
+    tprintln("Result: unknown third-party game binaries are blocked, not run");
+}
 static void selftest_line(const char*name,int ok,int*passed,int*failed){
     char line[80];int p=0;sadd(line,&p,80,ok?"PASS  ":"FAIL  ");sadd(line,&p,80,name);tprintln(line);if(ok)(*passed)++;else(*failed)++;}
 static void cmd_selftest(void){
@@ -1327,7 +1492,56 @@ static void cmd_error_test(void){
     if(failed==0)serial_puts("astra: cross-platform error boundary PASS; 589824 low codes plus 32-bit edges; Apple common families PASS\n");
     else serial_puts("astra: cross-platform error boundary FAIL\n");}
 
+static void cmd_neofetch(void){
+    char line[96],number[16];
+    tprintln("        /\\_/\\        Astra Orizon");
+    tprintln("       ( o.o )        ----------------");
+    tprintln("        > ^ <         OS: Astra Orizon OS");
+    tprintln("                       Kernel: Astra native i386");
+    tprintln("                       Shell: GNU Bash 5.3 native runtime");
+    tprintln("                       Browser: Astra Chromium boundary");
+    tprintln("                       Desktop: Orizon");
+    line[0]=0;scpy(line,"                       Memory: ",96);n2s(ram_mb,number);scpy(line+slen(line),number,16);scpy(line+slen(line)," MiB",8);tprintln(line);
+}
+
+
+extern int aevum_audio_test(void);
+
+
+extern int aevum_audio_music(void);
+
 static void exec_single(const char*cmdline){
+    if(cmdline[0]=='a' && cmdline[1]=='u' &&
+       cmdline[2]=='d' && cmdline[3]=='i' &&
+       cmdline[4]=='o' && cmdline[5]==' ' &&
+       cmdline[6]=='m' && cmdline[7]=='u' &&
+       cmdline[8]=='s' && cmdline[9]=='i' &&
+       cmdline[10]=='c' && cmdline[11]==0){
+        aevum_audio_music();
+        return;
+    }
+
+    if(cmdline[0]=='a' && cmdline[1]=='u' &&
+       cmdline[2]=='d' && cmdline[3]=='i' &&
+       cmdline[4]=='o' && cmdline[5]==' ' &&
+       cmdline[6]=='t' && cmdline[7]=='e' &&
+       cmdline[8]=='s' && cmdline[9]=='t' &&
+       cmdline[10]==0){
+        int result=aevum_audio_test();
+        char number[16];
+        n2s(result,number);
+        tprintln("Audio initialisation result:");
+        tprintln(number);
+        return;
+    }
+
+
+    if(seq(cmdline,"audio probe")){
+        extern void aevum_audio_probe(void (*)(const char *));
+        aevum_audio_probe(tprintln);
+        return;
+    }
+
     /* Tokenize */
     char tok[8][64]; int ntok=0;
     const char*p=cmdline;
@@ -1456,6 +1670,8 @@ static void exec_single(const char*cmdline){
         else tprintln("cd: no such directory");
     } else if(seq(cmd,"clear")){
         mset(term_out,0,sizeof(term_out));term_out_head=0;term_out_count=0;term_scroll=0;
+    } else if(seq(cmd,"neofetch")||seq(cmd,"neo-fetch")){
+        cmd_neofetch();
     } else if(seq(cmd,"env")){
         for(int i=0;i<env_count;i++){
             char line[ENV_KEY+ENV_VAL+4];int p=0;
@@ -1596,6 +1812,11 @@ static void exec_single(const char*cmdline){
         scpy(line,"file owner=",96);scpy(line+11,sec_name_for_uid(f->owner),20);
         int p=slen(line);scpy(line+p," mode=",8);p+=6;scpy(line+p,mode,10);
         tprintln(line);
+    } else if(seq(cmd,"file")||seq(cmd,"exe-info")){
+        if(ntok<2){tprintln("Usage: file <path>");return;}
+        cmd_file_info(shell_file(tok[1]),tok[1]);
+    } else if(seq(cmd,"anticheat")){
+        cmd_anticheat();
     } else if(seq(cmd,"demo-cc")){
         cmd_gcc(tok,ntok);
     } else if(seq(cmd,"lua")){
@@ -1631,16 +1852,43 @@ static void exec_single(const char*cmdline){
         serial_puts("astra: intentional kernel crash\n");
         __asm__ volatile("cli; ud2");
         while(1)__asm__ volatile("hlt");
-    } else if(seq(cmd,"reboot")){
+    } else if(seq(cmd,"reboot")||seq(cmd,"reset")){
         tprintln("Rebooting...");
-        outb(0x64,0xFE);while(1)__asm__("hlt");
+        
+        __asm__ volatile("cli");
+
+        /* Chipset reset */
+        outb(0xCF9,0x02);
+        outb(0xCF9,0x06);
+
+        for(volatile unsigned int i=0;i<10000000u;i++)
+            __asm__ volatile("pause");
+
+        /* Keyboard controller fallback */
+        for(unsigned int i=0;i<1000000u;i++){
+            if(!(inb(0x64)&2)){
+                outb(0x64,0xFE);
+                break;
+            }
+        }
+
+        for(volatile unsigned int i=0;i<10000000u;i++)
+            __asm__ volatile("pause");
+
+        while(1)__asm__ volatile("hlt");
+        
     } else if(seq(cmd,"exit")||seq(cmd,"shutdown")){
         tprintln("Shutting down...");
         outw(0x604,0x2000);while(1)__asm__("hlt");
     } else if(seq(cmd,"browser")||seq(cmd,"home")){
         /* handled in caller */
+    } else if(seq(cmd,"disk")){
+        astra_disk_command(ntok>1?tok[1]:"list",tprintln);
+    
+    } else if(seq(cmd,"play")){
+        aevum_play(tprintln);
     } else if(seq(cmd,"help")){
-        tprintln("Astra Orizon Shell " ASTRA_VERSION);
+        tprintln("Aevum Shell " ASTRA_VERSION);
         tprintln("Commands:");
         tprintln("  ls cd pwd mkdir rm cp mv touch write cat head grep wc nano");
         tprintln("  echo env export clear  chmod stat  whoami users adduser login");
@@ -1652,7 +1900,9 @@ static void exec_single(const char*cmdline){
         tprintln("  tcc                     native compiler port in progress");
         tprintln("  run <script>            code new <lang> <file>");
         tprintln("  demo-cc <c> -o <p>");
-        tprintln("  selftest malware-test error-test devkit languages home reboot exit crash");
+        tprintln("  file <path> / exe-info <path> inspect PE/ELF safely");
+        tprintln("  anticheat       show Aevum local integrity guard status");
+        tprintln("  selftest malware-test error-test devkit languages home reboot reset exit crash");
         tprintln("  pipelines: not implemented (commands are never faked)");
         tprintln("  up/down: history   tab: complete");
     } else {
@@ -1675,6 +1925,19 @@ static void term_run(void){
     scpy(display+plen,term_cmd,TERM_CMD_MAX);
     tprintln(display);
 
+    if(seq(term_cmd,"reveal")){
+        hall_revealed=1;
+        tprintln("History revealed.");
+        term_clen=0;term_cpos=0;term_cmd[0]=0;
+        return;
+    }
+    if(seq(term_cmd,"hide")){
+        hall_revealed=0;
+        tprintln("History concealed.");
+        term_clen=0;term_cpos=0;term_cmd[0]=0;
+        return;
+    }
+
     /* Check for mode-switch commands first */
     if(seq(term_cmd,"browser")){g_switch_mode=MODE_BROWSER;term_clen=0;term_cpos=0;return;}
     if(seq(term_cmd,"yip-yap")||seq(term_cmd,"messages")){open_browser_url(YIPYAP_URL);term_clen=0;term_cpos=0;return;}
@@ -1686,7 +1949,7 @@ static void term_run(void){
     int pipe_pos=-1;
     for(int i=0;term_cmd[i];i++)if(term_cmd[i]=='|'){pipe_pos=i;break;}
     if(pipe_pos>=0){
-        tprintln("astrash: pipelines require native streams and are not implemented yet");
+        tprintln("aevumsh: pipelines require native streams and are not implemented yet");
     } else {
         exec_single(term_cmd);}
     term_clen=0;term_cpos=0;term_cmd[0]=0;}
@@ -1755,7 +2018,7 @@ static void auth_submit(void){
         else{auth_user->failed_logins++;if(auth_user->failed_logins>=3)auth_user->lock_until=uptime_secs+15u;auth_user=0;auth_mode=AUTH_NONE;auth_clear_input();tprintln("login: authentication failed");}
         mset(candidate,0,sizeof(candidate));}}
 
-static void cmd_account_selftest(void){
+static ASTRA_UNUSED void cmd_account_selftest(void){
     sec_user_t*guest=sec_find_user_mut("user"),*u=0;unsigned int saved_next=next_user_uid;
     for(int i=0;i<SEC_MAX_USERS;i++)if(!sec_users[i].used){u=&sec_users[i];break;}
     int ok=u!=0&&guest!=0&&!sec_find_user("root")->login_allowed;
@@ -1895,7 +2158,7 @@ static void term_key(unsigned char sc){
 static unsigned long long rtc_x509_time(void){
     unsigned char a[8],b[8];static const unsigned char regs[]={0,2,4,7,8,9,0x32,0x0b};
     for(int attempt=0;attempt<8;attempt++){
-        unsigned int wait=0;while((rtc_read(0x0a)&0x80)&&wait++<1000000);if(wait>=1000000)return 0;
+        unsigned int wait=0;while((rtc_read(0x0a)&0x80)&&wait++<1000000){}if(wait>=1000000)return 0;
         for(int i=0;i<8;i++)a[i]=rtc_read(regs[i]);
         if(rtc_read(0x0a)&0x80)continue;
         for(int i=0;i<8;i++)b[i]=rtc_read(regs[i]);
@@ -1960,6 +2223,7 @@ static void pci_enable(unsigned char bus,unsigned char dev,unsigned char fn){
     cs=pci_r32(bus,dev,fn,4);pci_w32(bus,dev,fn,4,(cs&0xFFFFu)|6u);}
 
 static int pci_scan_xhci(void){
+    int found=0;
     for(unsigned int bus=0;bus<256;bus++)for(unsigned int dev=0;dev<32;dev++)for(unsigned int fn=0;fn<8;fn++){
         unsigned int vd=pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0);
         if(vd==0xFFFFFFFFu)continue;
@@ -1979,8 +2243,14 @@ static int pci_scan_xhci(void){
             serial_puts("astra: xHCI BAR is above 4GiB\n");continue;}
         serial_puts("astra: xHCI at PCI ");serial_putn(bus);serial_putc(':');serial_putn(dev);serial_putc('.');serial_putn(fn);serial_puts("\n");
         pci_enable((unsigned char)bus,(unsigned char)dev,(unsigned char)fn);
-        if(astra_xhci_init(bar&~0xFu))return 1;}
-    return 0;}
+        if(astra_xhci_init(bar&~0xFu))found=1;
+        serial_puts("astra: xHCI result ");
+        int code=astra_xhci_debug_code();
+        if(code<0)serial_putc('-');
+        serial_putn((unsigned int)(code<0?-code:code));
+        serial_puts("\n");
+    }
+    return found;}
 
 /* RTL8139 */
 #define RTL_RX_RING 65536u
@@ -2061,11 +2331,74 @@ static void nic_send(unsigned char*b,unsigned int l){
     if(nic_type==NIC_RTL8139)rtl_send(b,l);
     else if(nic_type==NIC_E1000)e1000_send(b,l);
     else if(nic_type==NIC_RTL8168)astra_r8168_send(b,l);}
-static unsigned short nic_recv(unsigned char*o,unsigned short ml){
-    if(nic_type==NIC_RTL8139)return rtl_recv(o,ml);
-    if(nic_type==NIC_E1000)return e1000_recv(o,ml);
-    if(nic_type==NIC_RTL8168)return astra_r8168_recv(o,ml);
-    return 0;}
+
+static unsigned int arp_requests_seen=0;
+static unsigned int arp_replies_sent=0;
+static unsigned int arp_resolved=0;
+static unsigned int arp_failed=0;
+
+static void arp_handle_request(
+    unsigned char *f, unsigned short n)
+{
+    if(!my_ip || n<42)return;
+
+    if(f[12]!=8 || f[13]!=6 ||
+       f[14]!=0 || f[15]!=1 ||
+       f[16]!=8 || f[17]!=0 ||
+       f[18]!=6 || f[19]!=4 ||
+       f[20]!=0 || f[21]!=1)return;
+
+    unsigned int target=
+        ((unsigned int)f[38]<<24)|
+        ((unsigned int)f[39]<<16)|
+        ((unsigned int)f[40]<<8)|f[41];
+
+    if(target!=my_ip)return;
+
+    arp_requests_seen++;
+
+    unsigned char reply[60];
+    mset(reply,0,sizeof(reply));
+
+    mcpy(reply,f+22,6);
+    mcpy(reply+6,nic_mac,6);
+
+    reply[12]=8;
+    reply[13]=6;
+    reply[15]=1;
+    reply[16]=8;
+    reply[18]=6;
+    reply[19]=4;
+    reply[21]=2;
+
+    mcpy(reply+22,nic_mac,6);
+
+    reply[28]=my_ip>>24;
+    reply[29]=my_ip>>16;
+    reply[30]=my_ip>>8;
+    reply[31]=my_ip;
+
+    mcpy(reply+32,f+22,6);
+    mcpy(reply+38,f+28,4);
+
+    nic_send(reply,sizeof(reply));
+    arp_replies_sent++;
+}
+
+static unsigned short nic_recv(
+    unsigned char *o,unsigned short ml)
+{
+    unsigned short n=0;
+
+    if(nic_type==NIC_RTL8139)n=rtl_recv(o,ml);
+    else if(nic_type==NIC_E1000)n=e1000_recv(o,ml);
+    else if(nic_type==NIC_RTL8168)
+        n=astra_r8168_recv(o,ml);
+
+    if(n)arp_handle_request(o,n);
+    return n;
+}
+
 static int pci_scan(void){
     for(unsigned int bus=0;bus<256;bus++)for(unsigned int dev=0;dev<32;dev++)for(unsigned int fn=0;fn<8;fn++){
         unsigned int vd=pci_r32((unsigned char)bus,(unsigned char)dev,(unsigned char)fn,0);if(vd==0xFFFFFFFFu)continue;
@@ -2110,7 +2443,23 @@ static int tcp_view(unsigned char*frame,unsigned int frame_len,unsigned int sour
     if(header_len<20||header_len>tcp_len)return 0;
     *tcp_out=tcp;*data=tcp+header_len;*data_len=tcp_len-header_len;return 1;}
 static void udp_send(unsigned char*dm,unsigned int dip,unsigned short sp,unsigned short dp2,unsigned char*payload,unsigned short pl){if(pl>1472)return;mset(tx_f,0,1536);mcpy(tx_f,dm,6);mcpy(tx_f+6,nic_mac,6);tx_f[12]=8;tx_f[13]=0;unsigned char*ip=tx_f+14;ip[0]=0x45;unsigned short tot=(unsigned short)(20+8+pl);ip[2]=tot>>8;ip[3]=tot&0xFF;static unsigned short iid=0x4444;iid++;ip[4]=iid>>8;ip[5]=iid&0xFF;ip[6]=0x40;ip[8]=64;ip[9]=17;ip[12]=(my_ip>>24)&0xFF;ip[13]=(my_ip>>16)&0xFF;ip[14]=(my_ip>>8)&0xFF;ip[15]=my_ip&0xFF;ip[16]=(dip>>24)&0xFF;ip[17]=(dip>>16)&0xFF;ip[18]=(dip>>8)&0xFF;ip[19]=dip&0xFF;unsigned short ic=ip_cksum(ip,20);ip[10]=ic>>8;ip[11]=ic&0xFF;unsigned char*udp=tx_f+34;udp[0]=sp>>8;udp[1]=sp&0xFF;udp[2]=dp2>>8;udp[3]=dp2&0xFF;unsigned short ul=(unsigned short)(8+pl);udp[4]=ul>>8;udp[5]=ul&0xFF;mcpy(udp+8,payload,pl);nic_send(tx_f,(unsigned short)(14+20+8+pl));}
-static int arp_resolve(unsigned int tip,unsigned char*om){mset(tx_f,0,60);mset(tx_f,0xFF,6);mcpy(tx_f+6,nic_mac,6);tx_f[12]=8;tx_f[13]=6;tx_f[14]=0;tx_f[15]=1;tx_f[16]=8;tx_f[17]=0;tx_f[18]=6;tx_f[19]=4;tx_f[20]=0;tx_f[21]=1;mcpy(tx_f+22,nic_mac,6);tx_f[28]=(my_ip>>24)&0xFF;tx_f[29]=(my_ip>>16)&0xFF;tx_f[30]=(my_ip>>8)&0xFF;tx_f[31]=my_ip&0xFF;tx_f[38]=(tip>>24)&0xFF;tx_f[39]=(tip>>16)&0xFF;tx_f[40]=(tip>>8)&0xFF;tx_f[41]=tip&0xFF;nic_send(tx_f,60);for(int t=0;t<3000000;t++){unsigned short l=nic_recv(rx_f,1518);if(l<42)continue;if(rx_f[12]!=8||rx_f[13]!=6)continue;if(rx_f[20]!=0||rx_f[21]!=2)continue;unsigned int ri=((unsigned int)rx_f[28]<<24)|((unsigned int)rx_f[29]<<16)|((unsigned int)rx_f[30]<<8)|rx_f[31];if(ri!=tip)continue;mcpy(om,rx_f+6,6);return 1;}return 0;}
+#include "astra_clock.h"
+
+static int arp_resolve_once(unsigned int tip,unsigned char*om){mset(tx_f,0,60);mset(tx_f,0xFF,6);mcpy(tx_f+6,nic_mac,6);tx_f[12]=8;tx_f[13]=6;tx_f[14]=0;tx_f[15]=1;tx_f[16]=8;tx_f[17]=0;tx_f[18]=6;tx_f[19]=4;tx_f[20]=0;tx_f[21]=1;mcpy(tx_f+22,nic_mac,6);tx_f[28]=(my_ip>>24)&0xFF;tx_f[29]=(my_ip>>16)&0xFF;tx_f[30]=(my_ip>>8)&0xFF;tx_f[31]=my_ip&0xFF;tx_f[38]=(tip>>24)&0xFF;tx_f[39]=(tip>>16)&0xFF;tx_f[40]=(tip>>8)&0xFF;tx_f[41]=tip&0xFF;nic_send(tx_f,60);for(unsigned int started=clock_milliseconds(),polls=0;(clock_tsc_per_ms ? (unsigned int)(clock_milliseconds()-started)<3000u : polls<4000000u);polls++){unsigned short l=nic_recv(rx_f,1518);if(l<42)continue;if(rx_f[12]!=8||rx_f[13]!=6)continue;if(rx_f[20]!=0||rx_f[21]!=2)continue;unsigned int ri=((unsigned int)rx_f[28]<<24)|((unsigned int)rx_f[29]<<16)|((unsigned int)rx_f[30]<<8)|rx_f[31];if(ri!=tip)continue;mcpy(om,rx_f+6,6);return 1;}return 0;}
+static int arp_resolve(unsigned int tip,unsigned char*om){
+    if(!tip)return 0;
+    for(int attempt=0;attempt<3;attempt++){
+        
+        if(arp_resolve_once(tip,om)){
+            arp_resolved++;
+            return 1;
+        }
+
+    }
+    arp_failed++;
+    return 0;
+}
+
 static unsigned int dhcp_read32(unsigned char*p){
     return net_read32(p);}
 
@@ -2126,10 +2475,10 @@ static unsigned int dhcp_make(unsigned char*db,unsigned char msg,unsigned int re
     if(server_id){db[p++]=54;db[p++]=4;db[p++]=(server_id>>24)&0xFF;db[p++]=(server_id>>16)&0xFF;db[p++]=(server_id>>8)&0xFF;db[p++]=server_id&0xFF;}
     db[p++]=55;db[p++]=4;db[p++]=1;db[p++]=3;db[p++]=6;db[p++]=51;
     db[p++]=255;
-    return p;}
+    return p<300?300:p;}
 
 static int dhcp_wait(unsigned char want,unsigned int*yiaddr,unsigned int*server_id){
-    for(int t=0;t<9000000;t++){
+    for(unsigned int started=clock_milliseconds(),polls=0;(clock_tsc_per_ms ? (unsigned int)(clock_milliseconds()-started)<5000u : polls<9000000u);polls++){
         unsigned short rl=nic_recv(rx_f,1518);
         unsigned char*bp;unsigned int payload_len;
         if(!udp_view(rx_f,rl,67,68,&bp,&payload_len)||payload_len<240)continue;
@@ -2164,10 +2513,17 @@ static int dhcp_configure(void){
         if(!dhcp_wait(2,&offer,&server)){offer=0;server=0;}}
     if(!offer)return 0;
     len=dhcp_make(db,3,offer,server);
-    udp_send(bc,0xFFFFFFFF,68,67,db,(unsigned short)len);
     unsigned int ack=0;
-    if(dhcp_wait(5,&ack,&server)){my_ip=ack?ack:offer;}
-    else my_ip=offer;
+    for(int attempt=0;attempt<3&&!ack;attempt++){
+        udp_send(bc,0xFFFFFFFF,68,67,db,(unsigned short)len);
+        if(!dhcp_wait(5,&ack,&server))ack=0;
+    }
+    if(!ack){
+        my_ip=gw_ip=dns_ip=subnet=0;
+        gw_mac_ok=0;
+        return 0;
+    }
+    my_ip=ack;
     if(!gw_ip)gw_ip=(my_ip&0xFFFFFF00)|1;
     /* QEMU user networking exposes DNS on 10.0.2.3, not on its 10.0.2.2
      * gateway. DHCP normally supplies option 6, but keep the right fallback. */
@@ -2210,7 +2566,7 @@ static unsigned int dns_query(const char*host,char alias[254]){
         return 0;}
     for(int attempt=0;attempt<3;attempt++){
         udp_send(dm,dns_ip,source_port,ASTRA_DNS_PORT,pkt,(unsigned short)pos);
-        for(int t=0;t<2500000;t++){
+        for(unsigned int started=clock_milliseconds(),polls=0;(clock_tsc_per_ms ? (unsigned int)(clock_milliseconds()-started)<3000u : polls<4000000u);polls++){
             unsigned short rl=nic_recv(rx_f,1518);
             unsigned char*d;unsigned int dns_len;
             if(rl<34||net_read32(rx_f+26)!=dns_ip||!udp_view(rx_f,rl,ASTRA_DNS_PORT,source_port,&d,&dns_len)||dns_len<12)continue;
@@ -2243,12 +2599,34 @@ static void ip_to_str(unsigned int ip,char*out){
 
 static void shell_ip_status(void){
     char ip[24],line[80];
-    tprintln("Astra native network");
+    tprintln("AevumOS native network");
     tprintln(net_status);
     if(my_ip){ip_to_str(my_ip,ip);scpy(line,"inet ",80);scpy(line+5,ip,70);tprintln(line);}
     else tprintln("inet: none");
     if(gw_ip){ip_to_str(gw_ip,ip);scpy(line,"gateway ",80);scpy(line+8,ip,68);tprintln(line);}
     if(dns_ip){ip_to_str(dns_ip,ip);scpy(line,"dns ",80);scpy(line+4,ip,72);tprintln(line);}
+
+    char count[24];
+
+    n2s(arp_requests_seen,count);
+    scpy(line,"ARP requests received: ",80);
+    scpy(line+23,count,57);
+    tprintln(line);
+
+    n2s(arp_replies_sent,count);
+    scpy(line,"ARP replies sent: ",80);
+    scpy(line+18,count,62);
+    tprintln(line);
+
+    n2s(arp_resolved,count);
+    scpy(line,"ARP resolved: ",80);
+    scpy(line+14,count,66);
+    tprintln(line);
+
+    n2s(arp_failed,count);
+    scpy(line,"ARP failed: ",80);
+    scpy(line+12,count,68);
+    tprintln(line);
 }
 
 /* ---- TCP send (used for both plain HTTP and TLS records) ---- */
@@ -2273,7 +2651,7 @@ static int tcp_connect(unsigned int dip,unsigned short dport){
     tcp_dip=dip;tcp_dp=dport;tcp_sp++;tcp_seq_n=0xABCD1234;tcp_ack_n2=0;
     for(int attempt=0;attempt<3;attempt++){
     tcp_send_seg(0,0,0x02);
-    for(int t=0;t<4000000;t++){
+    for(unsigned int started=clock_milliseconds(),polls=0;(clock_tsc_per_ms ? (unsigned int)(clock_milliseconds()-started)<3000u : polls<4000000u);polls++){
         unsigned short rl=nic_recv(rx_f,1518);unsigned char*tc2,*data;unsigned int data_len;
         if(!tcp_view(rx_f,rl,dip,dport,tcp_sp,&tc2,&data,&data_len))continue;
         if((tc2[13]&0x12)!=0x12)continue;
@@ -2312,7 +2690,7 @@ static void stream_poll(void){
     if((tcp[13]&1)&&seq+len==tcp_ack_n2){tcp_ack_n2++;tcp_send_seg(0,0,0x10);stream_closed=1;}
 }
 static int stream_read(void*ctx,unsigned char*out,size_t count){
-    (void)ctx;for(unsigned int t=0;!tls_rlen&&!stream_closed&&t<8000000;t++)stream_poll();
+    (void)ctx;for(unsigned int started=clock_milliseconds(),polls=0;!tls_rlen&&!stream_closed&&(clock_tsc_per_ms?(unsigned int)(clock_milliseconds()-started)<10000u:polls<8000000u);polls++)stream_poll();
     if(!tls_rlen)return -1;unsigned int n=tls_rlen;if(n>count)n=(unsigned int)count;
     mcpy(out,tls_rbuf,n);tls_rlen-=n;for(unsigned int i=0;i<tls_rlen;i++)tls_rbuf[i]=tls_rbuf[i+n];return (int)n;
 }
@@ -2321,7 +2699,7 @@ static int stream_write(void*ctx,const unsigned char*data,size_t count){
     unsigned int start=tcp_seq_n,end=start+n;
     for(int attempt=0;attempt<3;attempt++){
         tcp_seq_n=start;tcp_send_seg((unsigned char*)data,(unsigned short)n,0x18);tcp_seq_n=end;
-        for(unsigned int t=0;t<4000000&&!stream_closed;t++){
+        for(unsigned int started=clock_milliseconds(),polls=0;!stream_closed&&(clock_tsc_per_ms?(unsigned int)(clock_milliseconds()-started)<3000u:polls<4000000u);polls++){
             stream_poll();if(stream_peer_ack==end)return (int)n;
         }
     }return -1;
@@ -2370,17 +2748,20 @@ static unsigned int dns_bridge_resolve(const char*host){
 #include "astra_http.h"
 #define HTTP_BUF (2*1024*1024)
 static unsigned char http_rx[HTTP_BUF]; static unsigned int http_rxl=0;
-static char pg_title[80]; static char pg_content[60][94]; static int pg_lines=0,pg_scroll=0;
+static char pg_title[80]; static char pg_content[512][94]; static int pg_lines=0,pg_scroll=0;
 static int  browser_loading=0;
 static char browser_status[96];
 static char burl[URL_MAX]; static int burl_len=0;
+static char web_cookie[8][160]; static int web_cookie_count=0;
 
-#define WEB_MAX_ITEMS 60
+#define WEB_MAX_ITEMS 512
 /* CSS rule limits are declared in astra_css.h. */
 #define WEB_MAX_FUNCS 8
 #define WEB_NORMAL 0
 #define WEB_LINK 1
 #define WEB_BUTTON 2
+#define BROWSER_ROW_H (ASTRA_FONT_HEIGHT + 6)
+#define BROWSER_TEXT_W ASTRA_FONT_WIDTH
 #define HTTP_TLS_NONE 0
 #define HTTP_TLS_VALIDATED 1
 #define HTTP_TLS_UNVERIFIED 2
@@ -2395,13 +2776,15 @@ static int pg_rx[WEB_MAX_ITEMS],pg_ry[WEB_MAX_ITEMS],pg_rw[WEB_MAX_ITEMS],pg_rh[
 static astra_css_sheet css_sheet;
 static char js_func_name[WEB_MAX_FUNCS][32],js_func_body[WEB_MAX_FUNCS][256];static int js_func_count=0;
 static char js_load_code[131072];static int js_load_len=0;
-typedef struct { int offset; char src[192]; } web_script_t;
+typedef struct { int offset,module; char src[192]; } web_script_t;
 static web_script_t web_scripts[32];
 static int web_script_count,web_script_problem;
 static char js_external[262144];
 static unsigned int web_page_bg=0xF9FAFCu,web_page_fg=0x20242Cu;
-static char web_alert[96];static int web_focus=-1,http_tls_state=HTTP_TLS_NONE,web_remote=0;
-static int web_remote_edit=-1,web_remote_text_len=0;static char web_remote_text[160];
+static char web_alert[96];static int web_focus=-1,http_tls_state=HTTP_TLS_NONE;
+static ASTRA_UNUSED int web_remote=0;
+static ASTRA_UNUSED int web_remote_edit=-1,web_remote_text_len=0;
+static ASTRA_UNUSED char web_remote_text[160];
 static void browser_navigate(void);
 static void parse_html(void);
 static int http_header_value(const char*name,char*out,int max);
@@ -2440,6 +2823,7 @@ static void url_parse(const char*url,char*host,char*path,unsigned short*port,int
     else{path[0]='/';path[1]=0;}}
 
 static int http_request(unsigned char*,unsigned short,int,const char*,const char*);
+static void http_cookie_capture(void);
 static int http_fetch_plain(unsigned int dip,unsigned short port,const char*host,const char*path){
     http_rxl=0;http_tls_state=HTTP_TLS_NONE;
     if(!tcp_connect(dip,port)){scpy(browser_status,"HTTP TCP connection timed out",96);return 0;}stream_reset();
@@ -2450,7 +2834,7 @@ static int http_fetch_plain(unsigned int dip,unsigned short port,const char*host
         complete=ah_frame(http_rx,&http_rxl,0);if(complete==1||complete<0)break;}
     http_rx[http_rxl]=0;tcp_send_seg(0,0,0x11);tcp_seq_n++;
     if(complete<0){scpy(browser_status,"Unsupported or malformed HTTP response",96);return 0;}
-    if(complete==1){ah_frame(http_rx,&http_rxl,1);return 1;}
+    if(complete==1){ah_frame(http_rx,&http_rxl,1);if(setting_cookies)http_cookie_capture();return 1;}
     if(complete==2&&stream_closed==1&&http_rxl<HTTP_BUF-1)return 1;
     scpy(browser_status,"HTTP response incomplete or too large",96);return 0;
 }
@@ -2523,7 +2907,9 @@ static int http_request(unsigned char*req,unsigned short port,int secure,const c
     int n=0;sadd((char*)req,&n,512,"GET ");sadd((char*)req,&n,512,path);
     sadd((char*)req,&n,512," HTTP/1.0\r\nHost: ");sadd((char*)req,&n,512,host);
     if(port!=(secure?443:80)){char pn[8];n2s(port,pn);sadd((char*)req,&n,512,":");sadd((char*)req,&n,512,pn);}
-    sadd((char*)req,&n,512,"\r\nUser-Agent: AstraOS/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n");return n;
+    sadd((char*)req,&n,512,"\r\nUser-Agent: AstraOS/1.0\r\nAccept-Encoding: identity\r\n");
+    if(setting_cookies&&web_cookie_count){sadd((char*)req,&n,512,"Cookie: ");for(int i=0;i<web_cookie_count;i++){if(i)sadd((char*)req,&n,512,"; ");sadd((char*)req,&n,512,web_cookie[i]);}sadd((char*)req,&n,512,"\r\n");}
+    sadd((char*)req,&n,512,"Connection: close\r\n\r\n");return n;
 }
 static int http_fetch_tls(unsigned int dip,unsigned short port,const char*host,const char*path){
     unsigned char seed[32];uint32_t days,seconds;http_rxl=0;http_tls_state=HTTP_TLS_NONE;
@@ -2545,7 +2931,7 @@ static int http_fetch_tls(unsigned int dip,unsigned short port,const char*host,c
     if(complete!=1&&br_ssl_engine_last_error(&native_tls.eng)){native_tls_error();tcp_send_seg(0,0,0x14);return 0;}
     tcp_send_seg(0,0,0x11);tcp_seq_n++;
     if(!complete){scpy(browser_status,"HTTPS response incomplete",96);return 0;}
-    if(complete==1)ah_frame(http_rx,&http_rxl,1);
+    if(complete==1){ah_frame(http_rx,&http_rxl,1);if(setting_cookies)http_cookie_capture();}
     if(http_rxl)http_tls_state=HTTP_TLS_VALIDATED;return http_rxl>0;
 }
 
@@ -2583,12 +2969,21 @@ static int http_header_value(const char*name,char*out,int max){
         if(i<http_rxl)i++;}
     return 0;}
 
+static void http_cookie_capture(void){
+    unsigned int i=0;while(i<http_rxl&&web_cookie_count<8){unsigned int line=i;while(i<http_rxl&&http_rx[i]!='\n')i++;unsigned int end=i;if(end>line&&http_rx[end-1]=='\r')end--;
+        if(end-line>11&&sneqi((char*)http_rx+line,"Set-Cookie:",11)){unsigned int p=line+11;while(p<end&&(http_rx[p]==' '||http_rx[p]=='\t'))p++;int n=0;while(p<end&&http_rx[p]!=';'&&n<159)web_cookie[web_cookie_count][n++]=(char)http_rx[p++];web_cookie[web_cookie_count][n]=0;if(n)web_cookie_count++;}
+        if(i<http_rxl)i++;}
+}
+
 static int web_decimal(const char*s){int value=0;if(!s[0])return-1;for(int i=0;s[i];i++){if(s[i]<'0'||s[i]>'9')return-1;value=value*10+(s[i]-'0');if(value>10000)return-1;}return value;}
 
 #if ASTRA_HOST_BRIDGES
+#ifndef ASTRA_WEBKIT_PORT
+#define ASTRA_WEBKIT_PORT 18081
+#endif
 static int http_fetch_web_engine(const char*url,int node,const char*text){
-    if(!tcp_connect(0x0A000202u,18081))return 0;
-    unsigned char req[1200];int rl=0;const char*path=text?"GET /input HTTP/1.0\r\n":(node>=0?"GET /click HTTP/1.0\r\n":"GET /open HTTP/1.0\r\n");
+    if(!tcp_connect(0x0A000202u,ASTRA_WEBKIT_PORT))return 0;
+    unsigned char req[1200];int rl=0;const char*path=node==-2?"GET /refresh HTTP/1.0\r\n":node==-3?"GET /show HTTP/1.0\r\n":text?"GET /input HTTP/1.0\r\n":(node>=0?"GET /click HTTP/1.0\r\n":"GET /open HTTP/1.0\r\n");
     for(int i=0;path[i]&&rl<(int)sizeof(req)-1;i++)req[rl++]=(unsigned char)path[i];
     if(node>=0){const char*h="X-Astra-Node: ";for(int i=0;h[i]&&rl<(int)sizeof(req)-1;i++)req[rl++]=(unsigned char)h[i];char number[12];n2s((unsigned int)node,number);for(int i=0;number[i]&&rl<(int)sizeof(req)-1;i++)req[rl++]=(unsigned char)number[i];req[rl++]='\r';req[rl++]='\n';}
     if(text){const char*h="X-Astra-Text-Hex: ",*hex="0123456789abcdef";for(int i=0;h[i]&&rl<(int)sizeof(req)-1;i++)req[rl++]=(unsigned char)h[i];for(int i=0;text[i]&&rl<(int)sizeof(req)-3;i++){unsigned char c=(unsigned char)text[i];req[rl++]=(unsigned char)hex[c>>4];req[rl++]=(unsigned char)hex[c&15];}req[rl++]='\r';req[rl++]='\n';}
@@ -2624,20 +3019,65 @@ static void web_attr(const char*tag,const char*key,char*out,int max){
         while(tag[p]&&n<max-1&&((quote&&tag[p]!=quote)||(!quote&&tag[p]!=' '&&tag[p]!='\t'&&tag[p]!='>')))out[n++]=tag[p++];out[n]=0;return;}}
 static void web_apply_selector(const char*tag,const char*id,const char*klass,web_style_t*st){
     astra_css_apply(&css_sheet,tag,id,klass,st);}
+/* Decode the small, useful part of HTML character references in the native
+ * renderer.  This keeps the parser self-contained and avoids displaying
+ * escaped markup as literal text. */
+static int web_entity(const char*s,int len,char*out){
+    for(unsigned int i=0;i<ASTRA_HTML_ENTITY_COUNT;i++){
+        const char *name=astra_html_entities[i].name;int n=0;
+        while(name[n])n++;
+        if(n==len&&sneqi(s,name,len)){unsigned short value=astra_html_entities[i].value;*out=(value==160)?' ':(char)value;return 1;}
+    }
+    if(len==3&&sneqi(s,"amp",3)){*out='&';return 1;}
+    if(len==2&&sneqi(s,"lt",2)){*out='<';return 1;}
+    if(len==2&&sneqi(s,"gt",2)){*out='>';return 1;}
+    if(len==4&&sneqi(s,"quot",4)){*out='"';return 1;}
+    if(len==4&&sneqi(s,"apos",4)){*out='\'';return 1;}
+    if(len==4&&sneqi(s,"nbsp",4)){*out=' ';return 1;}
+    if(len>1&&s[0]=='#'){
+        unsigned int v=0;int base=10,i=1;
+        if(i<len&&(s[i]=='x'||s[i]=='X')){base=16;i++;}
+        if(i>=len)return 0;
+        for(;i<len;i++){
+            int d=(s[i]>='0'&&s[i]<='9')?s[i]-'0':((s[i]>='a'&&s[i]<='f')?s[i]-'a'+10:((s[i]>='A'&&s[i]<='F')?s[i]-'A'+10:-1));
+            if(d<0||d>=base)return 0;v=v*(unsigned int)base+(unsigned int)d;
+        }
+        *out=(v>=32&&v<=126)?(char)v:' ';return 1;
+    }
+    return 0;
+}
 static void web_parse_css(const char*s,int len){astra_css_parse(&css_sheet,s,len);}
-static void web_parse_functions(const char*s,int len){
+static ASTRA_UNUSED void web_parse_functions(const char*s,int len){
     int i=0;while(i+8<len&&js_func_count<WEB_MAX_FUNCS){if(!sneqi(s+i,"function",8)){i++;continue;}i+=8;while(i<len&&(s[i]==' '||s[i]=='\t'))i++;char name[32];int n=0;while(i<len&&((s[i]>='a'&&s[i]<='z')||(s[i]>='A'&&s[i]<='Z')||(s[i]>='0'&&s[i]<='9')||s[i]=='_')&&n<31)name[n++]=s[i++];name[n]=0;while(i<len&&s[i]!='{')i++;if(i>=len)break;i++;int depth=1,b=0;char body[256];while(i<len&&depth&&b<255){char c=s[i++];if(c=='{')depth++;if(c=='}'){depth--;if(!depth)break;}body[b++]=c;}body[b]=0;if(name[0]){scpy(js_func_name[js_func_count],name,32);scpy(js_func_body[js_func_count],body,256);js_func_count++;}}}
 static void web_reset_model(void){
     for(int i=0;i<WEB_MAX_ITEMS;i++){pg_kind[i]=WEB_NORMAL;pg_bold[i]=pg_hidden[i]=pg_remote_input[i]=0;pg_fg[i]=RGB(30,30,30);pg_bg[i]=0;pg_href[i][0]=pg_onclick[i][0]=pg_id[i][0]=0;pg_remote_id[i]=-1;pg_rx[i]=pg_ry[i]=pg_rw[i]=pg_rh[i]=0;}
     mset(pg_bg_set,0,sizeof(pg_bg_set));astra_css_reset(&css_sheet);js_func_count=0;js_load_len=0;js_load_code[0]=0;web_alert[0]=0;web_focus=-1;web_remote_edit=-1;web_remote_text_len=0;web_remote_text[0]=0;web_page_bg=RGB(249,250,252);web_page_fg=RGB(30,30,30);}
-static void web_emit(const char*text,int kind,const char*tag,const char*id,const char*klass,const char*href,const char*onclick,const char*inline_style){
+static void web_emit_row(const char*text,int kind,const char*tag,const char*id,const char*klass,const char*href,const char*onclick,const char*inline_style){
     if(pg_lines>=WEB_MAX_ITEMS)return;char clean[94];int n=0,space=0;
-    for(int i=0;text[i]&&n<93;i++){char c=text[i];if(c=='\r'||c=='\n'||c=='\t')c=' ';if(c==' '){if(space)continue;space=1;}else space=0;clean[n++]=c;}clean[n]=0;web_trim(clean);if(!clean[0]&&kind!=WEB_BUTTON)return;
+    for(int i=0;text[i]&&n<93;i++){
+        char c=text[i];
+        if(c=='&'){
+            int j=i+1;while(text[j]&&text[j]!=';'&&j-i<16)j++;
+            if(text[j]==';'){char decoded;if(web_entity(text+i+1,j-i-1,&decoded)){c=decoded;i=j;}}
+        }
+        if(c=='\r'||c=='\n'||c=='\t')c=' ';if(c==' '){if(space)continue;space=1;}else space=0;clean[n++]=c;
+    }
+    clean[n]=0;web_trim(clean);if(!clean[0]&&kind!=WEB_BUTTON)return;
     int row=pg_lines++;scpy(pg_content[row],clean,94);pg_kind[row]=(unsigned char)kind;scpy(pg_id[row],id,32);scpy(pg_href[row],href,192);scpy(pg_onclick[row],onclick,192);
     web_style_t st;mset(&st,0,sizeof(st));st.fg=kind==WEB_LINK?RGB(0,74,173):web_page_fg;st.fg_set=1;if(kind==WEB_BUTTON){st.bg=RGB(54,99,210);st.bg_set=1;st.fg=RGB(255,255,255);st.bold=1;}
     if(seqi(tag,"b")||seqi(tag,"strong")||(tag[0]=='h'&&tag[1]>='1'&&tag[1]<='6'&&!tag[2]))st.bold=1;
     web_apply_selector(tag,id,klass,&st);web_style_parse(inline_style,&st);
     pg_fg[row]=st.fg;pg_bg[row]=st.bg;pg_bg_set[row]=st.bg_set;pg_bold[row]=st.bold;pg_hidden[row]=st.hidden;}
+
+static void web_emit(const char*text,int kind,const char*tag,const char*id,const char*klass,const char*href,const char*onclick,const char*inline_style){
+    int offset=0,first=1;
+    do {char part[94];int n=0;while(text[offset+n]&&n<90)n++;
+        if(n==90&&text[offset+n]){int split=n;while(split>40&&text[offset+split]!=' ')split--;if(split>40)n=split;}
+        mcpy(part,text+offset,n);part[n]=0;
+        web_emit_row(part,kind,tag,first?id:"",klass,href,onclick,inline_style);first=0;offset+=n;
+        while(text[offset]==' ')offset++;
+    }while(text[offset]&&pg_lines<WEB_MAX_ITEMS);
+}
 
 static void resolve_redirect(const char*from,const char*loc,char*out,int max){
     if(has_scheme(loc)){scpy(out,loc,max);return;}
@@ -2652,14 +3092,65 @@ static void resolve_redirect(const char*from,const char*loc,char*out,int max){
     else{int slash=slen(path);while(slash>0&&path[slash-1]!='/')slash--;if(slash<=0){scpy(out+p,"/",max-p);p=slen(out);}else{for(int i=0;i<slash&&p<max-1;i++)out[p++]=path[i];out[p]=0;}scpy(out+p,loc,max-p);}}
 
 static void web_resolve_url(const char*target,char*out,int max){resolve_redirect(burl,target,out,max);}
-static int web_extract_quoted(const char*s,int start,char*out,int max){
+static ASTRA_UNUSED int web_extract_quoted(const char*s,int start,char*out,int max){
     while(s[start]==' '||s[start]=='=')start++;char q=s[start];if(q!='\''&&q!='"')return 0;start++;int n=0;while(s[start]&&s[start]!=q&&n<max-1)out[n++]=s[start++];out[n]=0;return n>0;}
 static int web_find_id(const char*id){for(int i=0;i<pg_lines;i++)if(id[0]&&seq(pg_id[i],id))return i;return-1;}
 static void web_set_text(int row,const char*value){if(row>=0&&row<pg_lines)scpy(pg_content[row],value,94);}
 #include "../runtime/javascript/astra_js.h"
+
+#include "astra_process.h"
+#include "astra_syscall.h"
+#include "astra_vm.h"
 static char js_navigation[URL_MAX];
 static int js_ready;
 static unsigned int js_navigation_depth;
+static unsigned int js_clock_start;
+static int js_resolve(const char*base,const char*name,char*out,unsigned int max){
+    char joined[URL_MAX];unsigned int n=0,origin=0;
+    if(!name||!name[0]||!max)return 0;
+    for(unsigned int i=0;name[i];i++)if((unsigned char)name[i]<33||name[i]=='\\')return 0;
+    if(sneq(name,"https://",8)||sneq(name,"http://",7)){if((unsigned int)slen(name)>=sizeof(joined))return 0;scpy(joined,name,sizeof(joined));}
+    else{
+        if(!base||(!sneq(base,"https://",8)&&!sneq(base,"http://",7)))return 0;
+        origin=sneq(base,"https://",8)?8:7;while(base[origin]&&base[origin]!='/'&&base[origin]!='?'&&base[origin]!='#')origin++;
+        if(sneq(name,"//",2)){n=sneq(base,"https:",6)?6:5;}
+        else if(name[0]=='/')n=origin;
+        else {n=origin;while(base[n]&&base[n]!='?'&&base[n]!='#')n++;while(n>origin&&base[n-1]!='/')n--;}
+        unsigned int extra=(n==origin&&name[0]!='/')?1:0;
+        if(n+extra+(unsigned int)slen(name)>=sizeof(joined))return 0;
+        mcpy(joined,base,n);if(extra)joined[n++]='/';scpy(joined+n,name,sizeof(joined)-n);
+    }
+    origin=sneq(joined,"https://",8)?8:7;while(joined[origin]&&joined[origin]!='/'&&joined[origin]!='?'&&joined[origin]!='#')origin++;
+    if(origin>=max)return 0;mcpy(out,joined,origin);n=origin;unsigned int p=origin;
+    while(joined[p]&&joined[p]!='?'&&joined[p]!='#'){
+        if(joined[p]=='/')p++;unsigned int start=p;while(joined[p]&&joined[p]!='/'&&joined[p]!='?'&&joined[p]!='#')p++;unsigned int len=p-start;
+        if(len==1&&joined[start]=='.')continue;
+        if(len==2&&joined[start]=='.'&&joined[start+1]=='.'){while(n>origin&&out[n-1]!='/')n--;if(n>origin)n--;continue;}
+        if(n+len+1>=max)return 0;out[n++]='/';mcpy(out+n,joined+start,len);n+=len;
+    }
+    if(n==origin){if(n+1>=max)return 0;out[n++]='/';}
+    if(n+(unsigned int)slen(joined+p)>=max)return 0;scpy(out+n,joined+p,max-n);return 1;
+}
+static int js_same_origin(const char*a,const char*b){char ah[80],ap[160],bh[80],bp[160];unsigned short at,bt;int as,bs;url_parse(a,ah,ap,&at,&as);url_parse(b,bh,bp,&bt,&bs);return ah[0]&&seqi(ah,bh)&&at==bt&&as==bs;}
+static const char*js_resource(const char*requested,int*status){
+    char url[URL_MAX];*status=0;if(!js_resolve(burl,requested,url,sizeof(url)))return 0;
+    for(int redirect=0;redirect<4;redirect++){
+        char host[80],path[160];unsigned short port;int https;url_parse(url,host,path,&port,&https);
+        if(sprefixi(burl,"https://")&&!https)return 0;
+        int same_origin=js_same_origin(burl,url);
+        unsigned int path_start=sneq(url,"https://",8)?8:7;while(url[path_start]&&url[path_start]!='/'&&url[path_start]!='?'&&url[path_start]!='#')path_start++;
+        unsigned int path_end=path_start;while(url[path_end]&&url[path_end]!='#')path_end++;
+        if(path_end-path_start>=sizeof(path))return 0;
+        unsigned int ip=dns_resolve(host);if(!ip)return 0;
+        if(!(https?http_fetch_tls(ip,port,host,path):http_fetch_plain(ip,port,host,path)))return 0;
+        if(!same_origin){char allowed[URL_MAX],origin[URL_MAX];unsigned int n=sneq(burl,"https://",8)?8:7;while(burl[n]&&burl[n]!='/'&&burl[n]!='?'&&burl[n]!='#')n++;mcpy(origin,burl,n);origin[n]=0;
+            if(!http_header_value("Access-Control-Allow-Origin",allowed,sizeof(allowed))||(!seq(allowed,"*")&&!seq(allowed,origin)))return 0;}
+        *status=http_status_code();char location[URL_MAX];
+        if(*status>=300&&*status<400&&http_header_location(location,sizeof(location))){char next[URL_MAX];if(!js_resolve(url,location,next,sizeof(next)))return 0;scpy(url,next,sizeof(url));continue;}
+        unsigned int body=0;for(unsigned int j=0;j+3<http_rxl;j++)if(http_rx[j]=='\r'&&http_rx[j+1]=='\n'&&http_rx[j+2]=='\r'&&http_rx[j+3]=='\n'){body=j+4;break;}
+        if(!body||http_rxl-body>=sizeof(js_external))return 0;mcpy(js_external,http_rx+body,http_rxl-body);js_external[http_rxl-body]=0;return js_external;
+    }return 0;
+}
 static void js_message(const char*s){scpy(web_alert,s,96);serial_puts("JavaScript: ");serial_puts(s);serial_putc('\n');}
 static const char*js_text(int row){return row>=0&&row<pg_lines?pg_content[row]:"";}
 static void js_style(int row,const char*key,const char*value){if(row<0||row>=pg_lines)return;unsigned int c;
@@ -2667,14 +3158,34 @@ static void js_style(int row,const char*key,const char*value){if(row<0||row>=pg_
     else if(seq(key,"backgroundColor")&&web_color(value,&c)){pg_bg[row]=c;pg_bg_set[row]=1;}
     else if(seq(key,"display"))pg_hidden[row]=seq(value,"none");}
 static void js_navigate(const char*s){web_resolve_url(s,js_navigation,URL_MAX);}
+static int js_element(int operation,int row,const char*value){
+    if(operation==0){if(pg_lines>=WEB_MAX_ITEMS)return-1;row=pg_lines++;pg_content[row][0]=pg_id[row][0]=pg_onclick[row][0]=pg_href[row][0]=0;pg_kind[row]=seqi(value,"button")?WEB_BUTTON:WEB_NORMAL;pg_hidden[row]=1;pg_bold[row]=0;pg_fg[row]=web_page_fg;pg_bg[row]=0;pg_bg_set[row]=0;return row;}
+    if(row<0||row>=pg_lines)return-1;
+    if(operation==1){if(slen(value)>=32)return-1;scpy(pg_id[row],value,32);}
+    else if(operation==2)pg_hidden[row]=!seq(value,"1");
+    return row;
+}
+/* Mouse and keyboard share the same preference application path. */
+static void browser_setting_toggle(int row){
+    if(row==0)setting_javascript=!setting_javascript;
+    else if(row==1)setting_cookies=!setting_cookies;
+#if ASTRA_HOST_BRIDGES
+    else if(row==2)setting_web_compat=!setting_web_compat;
+#endif
+    else return;
+    astra_js_destroy();js_ready=0;js_navigation[0]=0;
+    browser_settings_pending=1;
+    scpy(browser_status,"Settings changed - reload pending",96);
+}
 static void web_execute_js(const char*code,int self){
     if(!setting_javascript||!code||!code[0])return;
-    if(!js_ready){astra_js_host h={js_message,web_find_id,js_text,web_set_text,js_style,js_navigate};js_ready=astra_js_reset(&h)==0;}
+    if(!js_ready){astra_js_host h={js_message,web_find_id,js_text,web_set_text,js_style,js_navigate,js_resolve,js_resource,burl,js_element};js_ready=astra_js_reset(&h)==0;js_clock_start=clock_milliseconds();}
     if(!js_ready||astra_js_eval(code,self)<0){scpy(browser_status,astra_js_error(),96);js_message(astra_js_error());return;}
     if(js_navigation[0]){if(js_navigation_depth>=4){js_navigation[0]=0;scpy(browser_status,"Script navigation limit reached",96);return;}scpy(burl,js_navigation,URL_MAX);js_navigation[0]=0;burl_len=slen(burl);js_navigation_depth++;browser_navigate();js_navigation_depth--;}
 }
 static void web_activate(int row){
     if(row<0||row>=pg_lines)return;web_focus=row;
+    if(setting_javascript&&js_ready){int dispatched=astra_js_dispatch(row,"click");if(dispatched<0)scpy(browser_status,astra_js_error(),96);if(js_navigation[0]){web_execute_js("void 0",-1);return;}if(dispatched>0)return;}
 #if ASTRA_HOST_BRIDGES
     if(web_remote&&pg_remote_id[row]>=0){
         if(pg_remote_input[row]){web_remote_edit=row;web_remote_text_len=0;web_remote_text[0]=0;scpy(pg_content[row],"> ",94);scpy(browser_status,"Type text, then press Enter",96);return;}
@@ -2703,21 +3214,20 @@ static void parse_html(void){
         unsigned int e=i+1;while(e<http_rxl&&http_rx[e]!='>')e++;if(e>=http_rxl)break;char tag[192];int tn=0;for(unsigned int k=i+1;k<e&&tn<191;k++)tag[tn++]=(char)http_rx[k];tag[tn]=0;
         if(sprefixi(tag,"style")){unsigned int s=e+1,x=s;while(x+8<http_rxl&&!sneqi((char*)http_rx+x,"</style>",8))x++;web_parse_css((char*)http_rx+s,(int)(x-s));i=x+7;}
         else if(sprefixi(tag,"script")){unsigned int s=e+1,x=s;while(x+9<=http_rxl&&!sneqi((char*)http_rx+x,"</script>",9))x++;int len=(int)(x-s);char type[64],src[192];web_attr(tag,"type",type,sizeof(type));web_attr(tag,"src",src,sizeof(src));
-            if(!type[0]||seqi(type,"text/javascript")||seqi(type,"application/javascript")){
+            if(!type[0]||seqi(type,"text/javascript")||seqi(type,"application/javascript")||seqi(type,"module")){
                 if(web_script_count>=32)web_script_problem=1;
-                else if(src[0]){web_script_t*q=&web_scripts[web_script_count++];q->offset=-1;scpy(q->src,src,sizeof(q->src));}
-                else if(len<(int)sizeof(js_load_code)-js_load_len-2){web_script_t*q=&web_scripts[web_script_count++];q->offset=js_load_len;q->src[0]=0;mcpy(js_load_code+js_load_len,http_rx+s,(unsigned int)len);js_load_len+=len;js_load_code[js_load_len++]=0;}
+                else if(src[0]){web_script_t*q=&web_scripts[web_script_count++];q->offset=-1;q->module=seqi(type,"module");scpy(q->src,src,sizeof(q->src));}
+                else if(len<(int)sizeof(js_load_code)-js_load_len-2){web_script_t*q=&web_scripts[web_script_count++];q->offset=js_load_len;q->module=seqi(type,"module");q->src[0]=0;mcpy(js_load_code+js_load_len,http_rx+s,(unsigned int)len);js_load_len+=len;js_load_code[js_load_len++]=0;}
                 else web_script_problem=1;}
-            else if(seqi(type,"module"))web_script_problem=2;
             i=x+8;}
-        else if(sprefixi(tag,"title")){unsigned int s=e+1,x=s;while(x+8<http_rxl&&!sneqi((char*)http_rx+x,"</title>",8))x++;int n=0;while(s<x&&n<79)pg_title[n++]=(char)http_rx[s++];pg_title[n]=0;i=x+7;}}
+        else if(sprefixi(tag,"title")){unsigned int s=e+1,x=s;while(x+8<http_rxl&&!sneqi((char*)http_rx+x,"</title>",8))x++;int n=0;while(s<x&&n<79){char c=(char)http_rx[s++];if(c=='&'){unsigned int q=s;while(q<x&&http_rx[q]!=';'&&q-s<16)q++;char decoded;if(q<x&&web_entity((char*)http_rx+s,(int)(q-s),&decoded)){c=decoded;s=q+1;}}pg_title[n++]=c;}pg_title[n]=0;i=x+7;}}
     /* Apply a body rule as the page default. */
     web_style_t bs;mset(&bs,0,sizeof(bs));web_apply_selector("body","","",&bs);if(bs.fg_set)web_page_fg=bs.fg;if(bs.bg_set)web_page_bg=bs.bg;
     /* Second pass emits block text, anchors and buttons as interactive rows. */
     char text[384];int tl=0,mode=WEB_NORMAL;char id[32]="",klass[32]="",href[192]="",onclick[192]="",inline_style[192]="",remote_id[12]="",remote_input[4]="",tagname[16]="p";
     for(unsigned int i=body;i<=http_rxl;){
         if(i==http_rxl||http_rx[i]=='<'){
-            if(tl){text[tl]=0;int before=pg_lines;web_emit(text,mode,tagname,id,klass,href,onclick,inline_style);if(pg_lines>before){pg_remote_id[pg_lines-1]=web_decimal(remote_id);pg_remote_input[pg_lines-1]=seq(remote_input,"1");}tl=0;}
+            if(tl){text[tl]=0;int before=pg_lines;web_emit(text,mode,tagname,id,klass,href,onclick,inline_style);for(int r=before;r<pg_lines;r++){pg_remote_id[r]=web_decimal(remote_id);pg_remote_input[r]=seq(remote_input,"1");}tl=0;}
             if(i==http_rxl)break;unsigned int e=i+1;while(e<http_rxl&&http_rx[e]!='>')e++;if(e>=http_rxl)break;char tag[384];int tn=0;for(unsigned int k=i+1;k<e&&tn<383;k++)tag[tn++]=(char)http_rx[k];tag[tn]=0;i=e+1;
             if(sprefixi(tag,"!--")){while(i+3<http_rxl&&!sneq((char*)http_rx+i,"-->",3))i++;i+=3;continue;}
             if(sprefixi(tag,"style")){while(i+8<http_rxl&&!sneqi((char*)http_rx+i,"</style>",8))i++;i+=8;continue;}
@@ -2728,11 +3238,14 @@ static void parse_html(void){
             if(seqi(tagname,"title")){while(i+8<http_rxl&&!sneqi((char*)http_rx+i,"</title>",8))i++;i+=8;continue;}
             if(seqi(tagname,"html")||seqi(tagname,"body"))continue;
             web_attr(tag,"id",id,32);web_attr(tag,"class",klass,32);web_attr(tag,"href",href,192);web_attr(tag,"onclick",onclick,192);web_attr(tag,"style",inline_style,192);web_attr(tag,"data-astra-id",remote_id,12);web_attr(tag,"data-astra-input",remote_input,4);
-            if(seqi(tagname,"a"))mode=WEB_LINK;else if(seqi(tagname,"button")){mode=WEB_BUTTON;unsigned int s=i,x=s;while(x+9<http_rxl&&!sneqi((char*)http_rx+x,"</button>",9))x++;int n=0;while(s<x&&n<383){if(http_rx[s]!='<')text[n++]=(char)http_rx[s];else while(s<x&&http_rx[s]!='>')s++;s++;}text[n]=0;int before=pg_lines;web_emit(text,mode,"button",id,klass,href,onclick,inline_style);if(pg_lines>before){pg_remote_id[pg_lines-1]=web_decimal(remote_id);pg_remote_input[pg_lines-1]=seq(remote_input,"1");}tl=0;i=x+9;mode=WEB_NORMAL;id[0]=klass[0]=href[0]=onclick[0]=inline_style[0]=remote_id[0]=remote_input[0]=0;continue;}
+            if(seqi(tagname,"a"))mode=WEB_LINK;else if(seqi(tagname,"button")){mode=WEB_BUTTON;unsigned int s=i,x=s;while(x+9<http_rxl&&!sneqi((char*)http_rx+x,"</button>",9))x++;int n=0;while(s<x&&n<383){if(http_rx[s]!='<')text[n++]=(char)http_rx[s];else while(s<x&&http_rx[s]!='>')s++;s++;}text[n]=0;int before=pg_lines;web_emit(text,mode,"button",id,klass,href,onclick,inline_style);for(int r=before;r<pg_lines;r++){pg_remote_id[r]=web_decimal(remote_id);pg_remote_input[r]=seq(remote_input,"1");}tl=0;i=x+9;mode=WEB_NORMAL;id[0]=klass[0]=href[0]=onclick[0]=inline_style[0]=remote_id[0]=remote_input[0]=0;continue;}
             else if(seqi(tagname,"input")){char value[128];web_attr(tag,"value",value,128);web_emit(value[0]?value:"Submit",WEB_BUTTON,"button",id,klass,href,onclick,inline_style);mode=WEB_NORMAL;continue;}
+            else if(seqi(tagname,"img")){char alt[128];web_attr(tag,"alt",alt,128);if(alt[0]){char label[140]="[image: ";scpy(label+8,alt,128);int l=slen(label);if(l<138){label[l++]=']';label[l]=0;}web_emit(label,WEB_NORMAL,"img",id,klass,href,onclick,inline_style);}continue;}
+            else if(seqi(tagname,"br")||seqi(tagname,"hr")){if(tl){text[tl]=0;int before=pg_lines;web_emit(text,mode,tagname,id,klass,href,onclick,inline_style);for(int r=before;r<pg_lines;r++){pg_remote_id[r]=web_decimal(remote_id);pg_remote_input[r]=seq(remote_input,"1");}tl=0;}if(seqi(tagname,"hr"))web_emit("--------------------------------",WEB_NORMAL,"hr","","","","","");mode=WEB_NORMAL;continue;}
+            else if(seqi(tagname,"li")){if(tl){text[tl]=0;int before=pg_lines;web_emit(text,mode,tagname,id,klass,href,onclick,inline_style);for(int r=before;r<pg_lines;r++){pg_remote_id[r]=web_decimal(remote_id);pg_remote_input[r]=seq(remote_input,"1");}tl=0;}text[tl++]='*';text[tl++]=' ';continue;}
             continue;}
-        char c=(char)http_rx[i++];if(c=='&'){char en[8];int n=0;while(i<http_rxl&&http_rx[i]!=';'&&n<7)en[n++]=(char)http_rx[i++];if(i<http_rxl)i++;en[n]=0;if(seq(en,"amp"))c='&';else if(seq(en,"lt"))c='<';else if(seq(en,"gt"))c='>';else if(seq(en,"quot"))c='"';else c=' ';}
-        if(c<32||c>126)c=' ';if(tl<383)text[tl++]=c;}
+        char c=(char)http_rx[i++];if(c=='&'){char en[20];int n=0;while(i<http_rxl&&http_rx[i]!=';'&&n<(int)sizeof(en)-1)en[n++]=(char)http_rx[i++];if(i<http_rxl&&http_rx[i]==';'){char decoded;en[n]=0;if(web_entity(en,n,&decoded)){c=decoded;i++;}else c=' ';}}
+        if(c<32||c>126)c=' ';if(tl>=380){text[tl]=0;int before=pg_lines;web_emit(text,mode,tagname,id,klass,href,onclick,inline_style);for(int r=before;r<pg_lines;r++){pg_remote_id[r]=web_decimal(remote_id);pg_remote_input[r]=seq(remote_input,"1");}tl=0;}text[tl++]=c;}
 }
 
 #ifdef ASTRA_CSS_SELFTEST
@@ -2802,7 +3315,7 @@ static void builtin_page(const char*url){
         else if(!setting_web_compat)scpy(pg_content[pg_lines++],"Enable Compatibility engine in System settings.",94);
         else scpy(pg_content[pg_lines++],"ChatGPT compatibility service is not responding.",94);
 #else
-        else scpy(pg_content[pg_lines++],"Interactive ChatGPT requires a compatibility build.",94);
+        else scpy(pg_content[pg_lines++],"Native HTML, JavaScript, HTTPS, and cookies are enabled.",94);
 #endif
         scpy(pg_content[pg_lines++],"JavaScript and website cookies must be enabled for sign-in.",94);
     } else if(seq(url,YIPYAP_URL)||seq(url,"https://app.yip-yap.app")||seq(url,"app.yip-yap.app")){
@@ -2828,6 +3341,16 @@ static void web_run_scripts(void){
     if(!setting_javascript)return;
     char page[URL_MAX];scpy(page,burl,URL_MAX);
     for(int i=0;i<web_script_count;i++){
+        if(web_scripts[i].module){
+            char name[URL_MAX];int status=200;const char*source;
+            web_execute_js("void 0",-1);if(!js_ready)return;
+            if(web_scripts[i].offset>=0){scpy(name,page,sizeof(name));source=js_load_code+web_scripts[i].offset;}
+            else {if(!js_resolve(page,web_scripts[i].src,name,sizeof(name)))return;source=js_resource(name,&status);}
+            if(!source||status<200||status>=300){scpy(browser_status,"Module request failed",96);return;}
+            /* Module dependency requests reuse HTTP storage, so preserve source. */
+            char*copy=astra_malloc((unsigned int)slen(source)+1);if(!copy){scpy(browser_status,"Module memory limit reached",96);return;}scpy(copy,source,slen(source)+1);
+            int failed=astra_js_module(copy,name);astra_free(copy);if(failed){scpy(browser_status,astra_js_error(),96);js_message(astra_js_error());return;}continue;
+        }
         if(web_scripts[i].offset>=0){web_execute_js(js_load_code+web_scripts[i].offset,-1);if(!seq(page,burl))return;continue;}
         char url[URL_MAX];web_resolve_url(web_scripts[i].src,url,URL_MAX);int loaded=0;
         for(int redirect=0;redirect<4;redirect++){
@@ -2845,10 +3368,12 @@ static void web_run_scripts(void){
         if(!loaded){scpy(browser_status,"Could not load page JavaScript",96);return;}
         if(!seq(page,burl))return;
     }
-    if(web_script_problem)scpy(browser_status,web_script_problem==2?"This page needs JavaScript modules; browser support pending":"Page scripts exceed memory limit",96);
+    if(web_script_problem)scpy(browser_status,"Page scripts exceed memory limit",96);
+    if(js_ready)web_execute_js("__astraLoaded()",-1);
 }
 
 static void browser_navigate(void){
+    browser_settings_pending=0;
     astra_js_destroy();js_ready=0;js_navigation[0]=0;
     normalize_url(burl,URL_MAX);burl_len=slen(burl);
     browser_loading=1;pg_lines=0;pg_scroll=0;web_remote=0;scpy(browser_status,"Ready",96);
@@ -2857,9 +3382,9 @@ static void browser_navigate(void){
     if(!needs_net)for(int i=0;burl[i];i++)if(burl[i]=='.'||burl[i]=='/')needs_net=1;
     int ok=0;
 #if ASTRA_HOST_BRIDGES
-    if(setting_web_compat&&setting_javascript&&needs_net&&nic_type!=NIC_NONE&&my_ip){
+    if(setting_web_compat&&needs_net&&nic_type!=NIC_NONE&&my_ip){
         scpy(browser_status,"Opening with WebKit JavaScript engine",96);
-        if(http_fetch_web_engine(burl,-1,0)){parse_html();web_remote=1;ok=1;scpy(browser_status,sprefixi(burl,"https://")?"Loaded - secure WebKit page":"Loaded - WebKit JavaScript active",96);browser_best_effort_shell(burl,browser_status);}}
+        if(http_fetch_web_engine(burl,-1,0)){parse_html();web_remote=1;ok=1;scpy(browser_status,sprefixi(burl,"https://")?"HTTPS valid | F5 update | F6 full page":"F5 update | F6 full page",96);browser_best_effort_shell(burl,browser_status);}}
 #endif
     for(int redirects=0;!ok&&needs_net&&redirects<4&&nic_type!=NIC_NONE&&my_ip;redirects++){
         char host[80],path[160];unsigned short port;int use_https;
@@ -2906,35 +3431,109 @@ static unsigned int detect_ram(unsigned int magic,unsigned int addr){
 /* =========================================================================
  * UI
  * ========================================================================= */
-static void draw_ram(int x,int y,int sc){dtxt(x,y,"RAM:",RGB(255,255,255),sc);int ox=x+6*sc*4+4;unsigned int shown=ram_installed_mb?ram_installed_mb:ram_mb;if(shown>=1024){dnum(ox,y,shown/1024,RGB(255,255,255),sc);dtxt(ox+18*sc,y,"GB",RGB(255,255,255),sc);}else{dnum(ox,y,shown,RGB(255,255,255),sc);dtxt(ox+24*sc,y,"MB",RGB(255,255,255),sc);}}
+static ASTRA_UNUSED void draw_ram(int x,int y,int sc){dtxt(x,y,"RAM:",RGB(255,255,255),sc);int ox=x+6*sc*4+4;unsigned int shown=ram_installed_mb?ram_installed_mb:ram_mb;if(shown>=1024){dnum(ox,y,shown/1024,RGB(255,255,255),sc);dtxt(ox+18*sc,y,"GB",RGB(255,255,255),sc);}else{dnum(ox,y,shown,RGB(255,255,255),sc);dtxt(ox+24*sc,y,"MB",RGB(255,255,255),sc);}}
 static void draw_topbar(void){
     unsigned int bar=setting_dark_mode?RGB(25,27,34):RGB(248,249,252),ink=setting_dark_mode?RGB(248,248,252):RGB(31,34,42);
     fr(0,0,BB_W,38,bar);fr(0,37,BB_W,1,setting_dark_mode?RGB(55,58,70):RGB(214,217,224));
-    rr(12,11,14,14,4,sec_accent());dtxt(32,12,"ASTRA " ASTRA_VERSION,ink,2);
+    rr(12,11,14,14,4,sec_accent());dtxt(32,12,"AEVUM " ASTRA_VERSION,ink,2);
     if(my_ip){
         char ip[24],center[32]="IP: ";
         ip_to_str(my_ip,ip);scpy(center+4,ip,28);
-        dtxt((BB_W-slen(center)*6)/2,14,center,setting_dark_mode?RGB(210,235,255):RGB(70,77,91),1);}
+        dtxt((BB_W-slen(center)*UI_TEXT_W)/2,14,center,setting_dark_mode?RGB(210,235,255):RGB(70,77,91),1);}
     else{
-        int cw=slen(net_status)*6;
+        int cw=slen(net_status)*UI_TEXT_W;
         dtxt((BB_W-cw)/2,14,net_status,setting_dark_mode?RGB(210,235,255):RGB(90,96,108),1);}
-    dtxt(BB_W-92,14,"ASTRA OS",setting_dark_mode?RGB(230,232,240):RGB(65,69,80),1);}
+    dtxt(BB_W-92,14,"AEVUMOS",setting_dark_mode?RGB(230,232,240):RGB(65,69,80),1);}
 static void icon_term(int x,int y){fr(x,y,48,36,RGB(10,10,14));ol(x,y,48,36,RGB(0,74,173));dtxt(x+6,y+11,">_",RGB(255,255,255),2);}
 static void icon_files(int x,int y){fr(x,y+10,52,34,RGB(0,74,173));fr(x+6,y,22,12,RGB(0,74,173));ol(x,y+10,52,34,RGB(255,255,255));}
 static void icon_system(int x,int y){fr(x+12,y+4,28,28,RGB(0,74,173));ol(x+8,y,36,36,RGB(255,255,255));fr(x+22,y+14,8,8,RGB(255,255,255));}
 static void icon_browser(int x,int y){fr(x,y,48,36,RGB(10,10,14));ol(x,y,48,36,RGB(0,120,255));fr(x+4,y+4,40,8,RGB(40,40,50));fr(x+4,y+4,6,8,RGB(0,200,80));ol(x+10,y+16,28,16,RGB(0,120,255));fr(x+10,y+23,28,2,RGB(0,120,255));fr(x+23,y+16,2,16,RGB(0,120,255));}
 static void icon_yipyap(int x,int y){fr(x,y+4,50,32,RGB(0,74,173));ol(x,y+4,50,32,RGB(255,255,255));fr(x+8,y+36,12,8,RGB(0,74,173));dtxt(x+14,y+13,"Y",RGB(255,255,255),2);dtxt(x+28,y+13,"Y",RGB(255,255,255),2);}
 static int inside(int ax,int ay,int x,int y,int w,int h);
+static void icon_hall(int x,int y){
+    unsigned int gold=RGB(221,182,93);
+    ol(x+4,y+4,40,20,gold);
+    rr(x+10,y,28,26,6,gold);
+    fr(x+21,y+24,6,12,gold);
+    rr(x+10,y+36,28,6,2,gold);
+}
+
+static void modern_dock_icon(int x,int y,int kind){
+    unsigned int c=RGB(185,201,237);
+    unsigned int gold=RGB(221,182,93);
+
+    if(kind==0){
+        ol(x+8,y+8,32,24,c);
+        dtxt(x+13,y+14,">_",c,1);
+    }else if(kind==1){
+        ol(x+7,y+12,34,22,c);
+        fr(x+7,y+7,14,2,c);
+        fr(x+7,y+7,2,6,c);
+        fr(x+20,y+7,2,6,c);
+    }else if(kind==2){
+        ol(x+11,y+9,26,26,c);
+        ol(x+19,y+17,10,10,c);
+        fr(x+22,y+5,4,5,c);
+        fr(x+22,y+35,4,5,c);
+        fr(x+7,y+20,5,4,c);
+        fr(x+37,y+20,5,4,c);
+    }else if(kind==3){
+        rr(x+9,y+7,30,30,15,c);
+        rr(x+11,y+9,26,26,13,RGB(38,39,48));
+        ol(x+19,y+9,10,26,c);
+        fr(x+11,y+21,26,2,c);
+    }else if(kind==4){
+        ol(x+8,y+8,32,24,c);
+        fr(x+14,y+32,2,6,c);
+        fr(x+14,y+36,8,2,c);
+        fr(x+17,y+18,14,2,c);
+        fr(x+17,y+23,10,2,c);
+    }else if(kind==5){
+        ol(x+6,y+9,36,17,gold);
+        rr(x+12,y+5,24,23,5,gold);
+        fr(x+22,y+26,4,9,gold);
+        rr(x+13,y+35,22,4,2,gold);
+    }
+}
+
+static int modern_dock_width(void){
+    return hall_revealed?372:312;
+}
+
+static int modern_dock_left(void){
+    return (BB_W-modern_dock_width())/2;
+}
+
 static void draw_dock(void){
     int dy=BB_H-56;
-    int dark=setting_dark_mode||cur_mode==MODE_TERMINAL||cur_mode==MODE_NANO;
-    rr(14,dy+2,370,50,14,dark?RGB(31,33,42):RGB(242,244,248));ol(20,dy+2,358,1,dark?RGB(76,79,92):RGB(205,209,218));
-    int hx[]={24,86,154,222,290};int hw[]={56,56,56,56,60};for(int i=0;i<5;i++)if(inside(mx,my,hx[i],dy+4,hw[i],46))rr(hx[i],dy+4,hw[i],46,10,dark?RGB(52,55,68):RGB(222,226,234));
-    icon_term(28,dy+10);icon_files(90,dy+8);icon_system(158,dy+10);icon_browser(226,dy+10);icon_yipyap(294,dy+8);
-    if(cur_mode==MODE_TERMINAL)rr(38,dy+49,28,3,1,sec_accent());
-    else if(cur_mode==MODE_FILES)rr(100,dy+49,28,3,1,sec_accent());
-    else if(cur_mode==MODE_SYSTEM)rr(168,dy+49,28,3,1,sec_accent());
-    else if(cur_mode==MODE_BROWSER)rr(236,dy+49,28,3,1,sec_accent());}
+    int count=hall_revealed?6:5;
+    int left=modern_dock_left();
+    int width=modern_dock_width();
+
+    rr(left+2,dy+5,width,48,15,RGB(14,15,20));
+    rr(left,dy+1,width,48,15,RGB(65,67,79));
+    rr(left+1,dy+2,width-2,46,14,RGB(38,39,48));
+
+    for(int i=0;i<count;i++){
+        int x=left+12+i*60;
+        if(inside(mx,my,x,dy+3,48,44))
+            rr(x,dy+3,48,44,10,RGB(61,64,78));
+
+        modern_dock_icon(x,dy+2,i);
+
+        int active=
+            (i==0&&cur_mode==MODE_TERMINAL)||
+            (i==1&&cur_mode==MODE_FILES)||
+            (i==2&&cur_mode==MODE_SYSTEM)||
+            (i==3&&cur_mode==MODE_BROWSER)||
+            (i==5&&cur_mode==MODE_HALL_OF_FAME);
+
+        if(active)
+            rr(x+20,dy+44,8,3,1,
+                i==5?RGB(221,182,93):RGB(185,201,237));
+    }
+}
+
 static int inside(int ax,int ay,int x,int y,int w,int h){return ax>=x&&ax<x+w&&ay>=y&&ay<y+h;}
 
 /* ---- Draw screens ---- */
@@ -2997,107 +3596,177 @@ static void draw_orizon(void){
     cls(RGB(4,7,20));for(int y=88;y<BB_H-42;y++)fr(0,y,BB_W,1,RGB(5+y/48,8+y/55,22+y/28));
     orizon_build_scene();orizon_sort_blocks();for(int i=0;i<orizon_block_count;i++)orizon_draw_block(&orizon_blocks[i]);
     fr(0,0,BB_W,88,RGB(6,11,27));fr(0,87,BB_W,1,RGB(55,155,205));
-    dtxt(24,18,"ORIZON",RGB(120,238,255),4);dtxt(26,58,"NATIVE 3D GATEWAY // ASTRA KERNEL",RGB(165,195,225),1);
+    dtxt(24,18,"ORIZON",RGB(120,238,255),4);dtxt(26,58,"NATIVE 3D GATEWAY // AEVUM KERNEL",RGB(165,195,225),1);
     rr(474,18,140,28,7,my_ip?RGB(24,118,86):RGB(105,74,30));dtxt(486,28,my_ip?"NETWORK ONLINE":"NETWORK STARTING",RGB(235,245,255),1);
     int maze_dx=(int)(orizon_player_x+5.0f),race_dx=(int)(orizon_player_x-5.0f);float dz=orizon_player_z+11.0f;
     if((float)(maze_dx*maze_dx)+dz*dz<8.0f)scpy(orizon_notice,"ENTER: OPEN NEON MAZE",64);
     else if((float)(race_dx*race_dx)+dz*dz<8.0f)scpy(orizon_notice,"ENTER: OPEN VELOCITY",64);
     else scpy(orizon_notice,"WASD: WALK   CAMERA FOLLOWS YOU",64);
-    fr(0,BB_H-42,BB_W,42,RGB(6,11,27));int nw=slen(orizon_notice)*6;dtxt((BB_W-nw)/2,BB_H-30,orizon_notice,RGB(205,230,250),1);
-    dtxt(12,BB_H-14,"ESC: ASTRA TOOLS",RGB(130,165,198),1);dtxt(472,BB_H-14,input_status,RGB(105,225,175),1);}
+    fr(0,BB_H-42,BB_W,42,RGB(6,11,27));int nw=slen(orizon_notice)*UI_TEXT_W;dtxt((BB_W-nw)/2,BB_H-30,orizon_notice,RGB(205,230,250),1);
+    dtxt(12,BB_H-14,"ESC: AEVUMOS TOOLS",RGB(130,165,198),1);dtxt(472,BB_H-14,input_status,RGB(105,225,175),1);}
+
+static void draw_hall_of_fame(void){
+    unsigned int gold=RGB(221,182,93);
+    unsigned int white=RGB(240,237,229);
+    cls(RGB(16,17,22));
+    draw_topbar();
+    icon_hall(296,52);
+    dtxt(112,112,"AEVUM HALL OF FAME",gold,3);
+    dtxt(238,150,"Rebuild the Past.",white,1);
+    rr(38,182,564,174,12,RGB(30,29,33));
+    rr(38,182,4,174,2,gold);
+    dtxt(58,200,"18 DECEMBER 2026",gold,2);
+    dtxt(58,234,"The Multimedia Breakthrough",white,2);
+    dtxt(58,270,"Native NVIDIA HDMI audio",white,1);
+    dtxt(58,294,"First complete Rickroll playback",white,1);
+    dtxt(58,318,"USB keyboard and mouse restored",white,1);
+    dtxt(190,385,"History is still being written.",gold,1);
+    draw_dock();
+}
+
+
+#include "aevum_wallpaper.h"
 
 static void draw_home(void){
-    unsigned int accent=sec_accent();cls(setting_dark_mode?RGB(18,21,31):RGB(225,234,248));
-    for(int y=38;y<BB_H-56;y++)fr(0,y,BB_W,1,setting_dark_mode?RGB(18+y/32,21+y/38,34+y/20):RGB(220-y/40,232-y/55,250-y/90));
-    rr(410,52,250,250,100,setting_dark_mode?RGB(36,44,68):RGB(194,216,249));
-    rr(474,116,210,210,90,setting_dark_mode?RGB(52,37,73):RGB(226,207,246));draw_topbar();
-    dtxt(38,62,"GOOD DAY,",setting_dark_mode?RGB(174,178,194):RGB(92,99,114),1);dtxt(98,62,sec_current_name(),accent,1);
-    dtxt(38,82,"Your Astra desktop",setting_dark_mode?RGB(248,248,252):RGB(28,32,41),3);
-    dtxt(38,112,"Everything you need, in one quiet place.",setting_dark_mode?RGB(184,188,204):RGB(93,100,114),1);
-    typedef struct{int x,y;void(*ico)(int,int);const char*lb;}App;
-    App apps[]={{52,140,icon_term,"TERMINAL"},{158,140,icon_files,"FILES"},{264,140,icon_system,"SYSTEM"},{370,140,icon_browser,"BROWSER"},{494,140,icon_yipyap,"YIP-YAP"}};
-    for(int i=0;i<5;i++){rr(apps[i].x-15,apps[i].y-14,82,92,14,setting_dark_mode?RGB(35,38,51):RGB(248,249,252));apps[i].ico(apps[i].x,apps[i].y);int lw=slen(apps[i].lb)*6;dtxt(apps[i].x+(52-lw)/2,apps[i].y+50,apps[i].lb,setting_dark_mode?RGB(232,233,240):RGB(43,47,57),1);}
-    rr(38,260,564,92,14,setting_dark_mode?RGB(31,34,46):RGB(248,249,252));rr(38,260,5,92,3,accent);
-    dtxt(58,278,"WELCOME TO ASTRA",setting_dark_mode?RGB(248,248,252):RGB(32,36,45),2);
-    dtxt(58,306,"Open Browser for the web, or Terminal for Unix tools.",setting_dark_mode?RGB(179,184,202):RGB(89,96,110),1);
-    dtxt(58,326,"Settings now controls appearance, browser, network and privacy.",setting_dark_mode?RGB(140,146,166):RGB(119,125,138),1);
-    dtxt(42,370,"INPUT",setting_dark_mode?RGB(139,149,168):RGB(110,116,129),1);dtxt(94,370,input_status,(usb_keyboard_ok&&usb_mouse_ok)?RGB(35,170,78):RGB(210,134,28),1);
-    dtxt(42,390,"NETWORK",setting_dark_mode?RGB(139,149,168):RGB(110,116,129),1);dtxt(106,390,net_status,my_ip?RGB(35,170,78):RGB(210,134,28),1);
-    draw_dock();}
+    for(int y=0;y<BB_H;y++){
+        for(int x=0;x<BB_W;x++){
+            unsigned int i=(y*BB_W+x)*3;
+            pp(x,y,RGB(
+                aevum_wallpaper[i],
+                aevum_wallpaper[i+1],
+                aevum_wallpaper[i+2]
+            ));
+        }
+    }
+
+    draw_topbar();
+
+    typedef struct{
+        int x,y;
+        void(*ico)(int,int);
+        const char*lb;
+    }App;
+
+    App apps[]={
+        {52,140,icon_term,"TERMINAL"},
+        {158,140,icon_files,"FILES"},
+        {264,140,icon_system,"SYSTEM"},
+        {370,140,icon_browser,"BROWSER"},
+        {494,140,icon_yipyap,"YIP-YAP"}
+    };
+
+    for(int i=0;i<5;i++){
+        rr(apps[i].x-15,apps[i].y-14,
+           82,92,14,RGB(25,28,38));
+
+        apps[i].ico(apps[i].x,apps[i].y);
+
+        int lw=slen(apps[i].lb)*UI_TEXT_W;
+
+        dtxt(apps[i].x+(52-lw)/2,
+             apps[i].y+50,apps[i].lb,
+             RGB(235,240,250),1);
+    }
+
+    draw_dock();
+}
 
 static void draw_terminal(void){
-    cls(RGB(8,8,12));
+    aevum_mono_font=1;
+    cls(RGB(0,0,0));
     /* Top strip */
-    fr(0,0,BB_W,20,RGB(20,20,30));fr(0,19,BB_W,1,RGB(0,74,173));
+    fr(0,0,BB_W,20,RGB(0,0,0));fr(0,19,BB_W,1,RGB(0,0,0));
     int tx=8;const char*uname=sec_current_name();
-    dtxt(tx,5,uname,RGB(100,200,100),1);tx+=slen(uname)*6;
-    dtxt(tx,5,"@",RGB(180,180,180),1);tx+=12;
-    dtxt(tx,5,"orizon",RGB(100,150,255),1);tx+=42;
-    dtxt(tx,5,":",RGB(180,180,180),1);tx+=6;
-    dtxt(tx,5,term_cwd,RGB(100,200,255),1);
+    dtxt(tx,5,uname,RGB(255,255,255),1);tx+=slen(uname)*UI_TEXT_W;
+    dtxt(tx,5,"@",RGB(255,255,255),1);tx+=UI_TEXT_W;
+    dtxt(tx,5,"aevum",RGB(255,255,255),1);tx+=5*UI_TEXT_W;
+    dtxt(tx,5,":",RGB(255,255,255),1);tx+=UI_TEXT_W;
+    dtxt(tx,5,term_cwd,RGB(255,255,255),1);
     /* Output area: show last N lines that fit */
-    int visible_rows=27; /* rows available */
+    int prompt_h=UI_TEXT_H+6,py=BB_H-56-prompt_h;
+    int visible_rows=(py-22)/UI_LINE_H; /* rows available */
     int max_scroll=term_out_count>visible_rows?term_out_count-visible_rows:0;if(term_scroll>max_scroll)term_scroll=max_scroll;
     int rows=term_out_count-term_scroll;if(rows>visible_rows)rows=visible_rows;if(rows<0)rows=0;
     int start_line=term_out_head-term_scroll-rows;while(start_line<0)start_line+=TERM_OUT_LINES;
     for(int i=0;i<rows;i++){
         int idx=(start_line+i)%TERM_OUT_LINES;
-        unsigned int col=setting_dark_mode?RGB(220,224,232):RGB(43,48,58);
-        if(term_out[idx][0]=='$'||term_out[idx][0]=='#')col=RGB(100,255,100);
-        dtxt(4,22+i*14,term_out[idx],col,1);}
+        unsigned int col=setting_dark_mode?RGB(255,255,255):RGB(255,255,255);
+        if(term_out[idx][0]=='$'||term_out[idx][0]=='#')col=RGB(0,255,0);
+        dtxt(4,22+i*UI_LINE_H,term_out[idx],col,1);}
     /* Prompt line */
-    int py=BB_H-56-18;
-    fr(0,py,BB_W,18,RGB(14,14,20));
+    fr(0,py,BB_W,prompt_h,RGB(0,0,0));
     /* prompt */
     const char*ps=sec_prompt();
-    int px=4+slen(ps)*6;
-    dtxt(4,py+4,ps,RGB(100,255,100),1);
+    int px=4+slen(ps)*UI_TEXT_W;
+    dtxt(4,py+4,ps,RGB(0,255,0),1);
     /* command with cursor */
-    term_cmd[term_clen]=0;int cols=(BB_W-px-8)/6,start=0;if(term_cpos>=cols)start=term_cpos-cols+1;
+    term_cmd[term_clen]=0;int cols=(BB_W-px-8)/UI_TEXT_W,start=0;if(term_cpos>=cols)start=term_cpos-cols+1;
     char visible[TERM_OUT_WIDTH];int vi=0;while(term_cmd[start+vi]&&vi<cols&&vi<TERM_OUT_WIDTH-1){visible[vi]=auth_mode==AUTH_NONE?term_cmd[start+vi]:'*';vi++;}visible[vi]=0;
-    dtxt(px,py+4,visible,RGB(255,255,255),1);
-    if(blink){int cx=px+(term_cpos-start)*6;fr(cx,py+4,2,12,RGB(255,255,255));}
+    dtxt(px,py+4,visible,RGB(0,255,0),1);
+    if(blink){int cx=px+(term_cpos-start)*UI_TEXT_W;fr(cx,py+4,2,UI_TEXT_H,RGB(0,255,0));}
     /* scroll indicator */
-    if(term_scroll>0){char si[8];n2s(term_scroll,si);dtxt(BB_W-40,py+4,si,RGB(200,100,100),1);}
+    if(term_scroll>0){char si[8];n2s(term_scroll,si);dtxt(BB_W-40,py+4,si,RGB(255,255,255),1);}
     draw_dock();}
 
 static void draw_nano(void){
-    const int cols=100,rows=27,x0=12,y0=48,rh=14;
+    aevum_mono_font=1;
+    const int x0=12,y0=48,rh=UI_LINE_H;
+    const int cols=(BB_W-x0*2)/UI_TEXT_W,rows=(BB_H-42-y0)/rh;
     int crow=0,ccol=0;
     for(int i=0;i<nano_cursor;i++){
         if(nano_data[i]=='\n'){crow++;ccol=0;}else if(++ccol>=cols){crow++;ccol=0;}}
     if(crow<nano_scroll)nano_scroll=crow;
     if(crow>=nano_scroll+rows)nano_scroll=crow-rows+1;
     cls(RGB(8,12,20));fr(0,0,BB_W,34,RGB(0,74,173));
-    dtxt(10,9,"ASTRA NANO 1.0",RGB(255,255,255),2);
+    dtxt(10,9,"AEVUM NANO 1.0",RGB(255,255,255),2);
     char title[78];int p=0;sadd(title,&p,78,"  ");sadd(title,&p,78,nano_path);if(nano_dirty)sadd(title,&p,78,"  [modified]");
     dtxt(188,11,title,RGB(236,242,255),1);
     int row=0,col=0;
     for(int i=0;i<nano_size;i++){
         char c=nano_data[i];
         if(c=='\n'){row++;col=0;continue;}
-        if(row>=nano_scroll&&row<nano_scroll+rows)dchar(x0+col*6,y0+(row-nano_scroll)*rh,c,RGB(224,228,236),1);
+        if(row>=nano_scroll&&row<nano_scroll+rows)dchar(x0+col*UI_TEXT_W,y0+(row-nano_scroll)*rh,c,RGB(224,228,236),1);
         if(++col>=cols){row++;col=0;}}
-    if(blink&&crow>=nano_scroll&&crow<nano_scroll+rows)fr(x0+ccol*6,y0+(crow-nano_scroll)*rh,2,11,RGB(255,255,255));
+    if(blink&&crow>=nano_scroll&&crow<nano_scroll+rows)fr(x0+ccol*UI_TEXT_W,y0+(crow-nano_scroll)*rh,2,UI_TEXT_H,RGB(255,255,255));
     fr(0,BB_H-42,BB_W,42,RGB(0,74,173));
     dtxt(10,BB_H-33,"^O SAVE",RGB(255,255,255),1);dtxt(94,BB_H-33,"^X SAVE + EXIT",RGB(255,255,255),1);
     dtxt(10,BB_H-16,nano_notice,nano_readonly?RGB(255,210,110):RGB(210,230,255),1);
     char pos[32]="bytes: ",n[12];n2s((unsigned int)nano_size,n);scpy(pos+7,n,20);dtxt(BB_W-100,BB_H-16,pos,RGB(210,230,255),1);}
 
 static void draw_files(void){
-    files_entry_count=0;
-    if(!seq(files_cwd,"/"))scpy(files_entries[files_entry_count++],"..",VFS_NAME_LEN+2);
-    const char*tgt=files_cwd;
-    for(int i=0;i<VFS_MAX_DIRS&&files_entry_count<24;i++){
-        if(!vfs_dirs[i].used)continue;
-        const char*rest=vfs_direct_child(tgt,vfs_dirs[i].path);
-        if(rest){
-            char line[VFS_NAME_LEN+2];scpy(line,rest,VFS_NAME_LEN);
-            int l=slen(line);line[l++]='/';line[l]=0;
-            scpy(files_entries[files_entry_count++],line,VFS_NAME_LEN+2);}}
-    for(int i=0;i<VFS_MAX_FILES&&files_entry_count<24;i++){
-        if(vfs_files[i].used&&seq(vfs_files[i].dir,tgt))
-            scpy(files_entries[files_entry_count++],vfs_files[i].name,VFS_NAME_LEN+2);}
+
+    if(!native_loaded || !seq(native_path,files_cwd)){
+        native_loaded=1;
+        scpy(native_path,files_cwd,sizeof(native_path));
+
+        files_entry_count=0;
+        native_offset=!seq(files_cwd,"/");
+
+        if(native_offset)
+            scpy(files_entries[files_entry_count++],
+                 "..",VFS_NAME_LEN+2);
+
+        int count=aevum_files_list(
+            files_cwd,native_entries,24-native_offset
+        );
+
+        native_error=count<0;
+
+        if(count>0){
+            for(int i=0;i<count;i++){
+                char *name=files_entries[files_entry_count++];
+                scpy(name,native_entries[i].name,VFS_NAME_LEN);
+
+                if(native_entries[i].directory){
+                    int n=slen(name);
+                    name[n++]='/';
+                    name[n]=0;
+                }
+            }
+        }
+
+        native_preview_sel=-2;
+    }
     if(files_sel>=files_entry_count)files_sel=-1;
     int max_scroll=files_entry_count>11?files_entry_count-11:0;if(files_scroll>max_scroll)files_scroll=max_scroll;if(files_scroll<0)files_scroll=0;
     unsigned int bg=setting_dark_mode?RGB(18,21,28):RGB(238,241,246),panel=setting_dark_mode?RGB(27,32,42):RGB(252,252,253),ink=setting_dark_mode?RGB(244,247,251):RGB(31,35,43),muted=setting_dark_mode?RGB(139,149,168):RGB(108,114,126);
@@ -3110,25 +3779,72 @@ static void draw_files(void){
     int start_y=124;
     for(int row=0;row<11&&files_scroll+row<files_entry_count;row++){int i=files_scroll+row;
         int ey=start_y+row*25;
-        unsigned int col=RGB(220,220,220);
+        unsigned int col=ink;
         const char*ent=files_entries[i];
         if(ent[slen(ent)-1]=='/')col=RGB(91,140,255);
         if(i==files_sel)rr(24,ey-3,360,23,6,setting_dark_mode?RGB(42,51,69):RGB(220,232,252));
         dtxt(32,ey,ent,col,1);}
-    if(files_entry_count==0)dtxt(32,132,"(empty)",RGB(140,140,160),1);
+    if(native_error)
+        dtxt(32,132,"SSD unavailable",RGB(255,100,100),1);
+    else if(files_entry_count==0)
+        dtxt(32,132,"(empty)",muted,1);
     dtxt(418,102,"PREVIEW",muted,1);fr(416,116,196,1,setting_dark_mode?RGB(48,58,74):RGB(226,229,235));
     if(files_sel>=0&&files_sel<files_entry_count){
         const char*ent=files_entries[files_sel];
         if(ent[slen(ent)-1]=='/'){
             dtxt(418,132,"FOLDER",RGB(91,140,255),1);dtxt(418,154,"Press Enter to open",RGB(168,177,194),1);
         }else{
-            vfs_file_t*f=vfs_find(files_cwd,ent);
-            if(f&&vfs_can_file(f,SEC_OP_R)){
-                dtxt(418,130,ent,RGB(91,140,255),1);char meta[32]="bytes: ",n[12];n2s((unsigned int)f->size,n);scpy(meta+7,n,20);dtxt(418,148,meta,RGB(139,149,168),1);
-                char prev[32];int pi=0,line=0;
-                for(int j=0;j<=f->size&&line<12;j++){char c=f->data[j];if(c=='\n'||c==0||pi==30){prev[pi]=0;dtxt(418,176+line*16,prev,setting_dark_mode?RGB(210,215,224):RGB(64,69,80),1);pi=0;line++;if(c==0)break;}else prev[pi++]=c;}
+
+            if(files_sel>=native_offset){
+                aevum_file_entry *f=
+                    &native_entries[files_sel-native_offset];
+
+                dtxt(418,130,ent,RGB(91,140,255),1);
+
+                char meta[32]="bytes: ",n[12];
+                n2s(f->size,n);
+                scpy(meta+7,n,20);
+                dtxt(418,148,meta,muted,1);
+
+                int len=slen(ent);
+
+                if(len>=4 && seq(ent+len-4,".MP4")){
+                    dtxt(418,176,"MP4 video",ink,1);
+                    dtxt(418,196,"Native media file",muted,1);
+                }else{
+                    if(native_preview_sel!=files_sel){
+                        native_preview_sel=files_sel;
+                        aevum_files_preview(
+                            f->cluster,f->size,
+                            native_preview,sizeof(native_preview)
+                        );
+                    }
+
+                    char prev[24];
+                    int pi=0,line=0;
+
+                    for(int j=0;j<=512 && line<10;j++){
+                        char c=native_preview[j];
+
+                        if(c=='\r')continue;
+
+                        if(c=='\n'||c==0||pi==22){
+                            prev[pi]=0;
+                            dtxt(418,176+line*UI_LINE_H,
+                                 prev,ink,1);
+                            pi=0;
+                            line++;
+
+                            if(!c)break;
+                            if(c=='\n')continue;
+                        }
+
+                        prev[pi++]=c;
+                    }
+                }
             }
         }
+
     }else dtxt(418,132,"Select an item",RGB(168,177,194),1);
     draw_dock();}
 
@@ -3136,6 +3852,7 @@ static void system_toggle(int y,const char*label,const char*detail,int enabled,i
     unsigned int main=available?(setting_dark_mode?RGB(238,240,246):RGB(35,38,45)):RGB(148,152,162);
     unsigned int sub=available?(setting_dark_mode?RGB(164,169,181):RGB(112,117,128)):RGB(170,173,181);
     dtxt(218,y,label,main,2);dtxt(218,y+21,detail,sub,1);
+    if(!available){dtxt(548,y+9,"N/A",sub,1);return;}
     int tx=548;rr(tx,y+3,46,24,12,available?(enabled?RGB(50,199,89):RGB(194,198,207)):RGB(220,222,227));
     rr(tx+(enabled&&available?24:3),y+6,18,18,9,RGB(255,255,255));}
 
@@ -3166,22 +3883,24 @@ static void draw_system(void){
     }else if(settings_page==2){
         dtxt(210,126,"Website controls",muted,1);rr(202,144,422,166,14,panel);
         system_toggle(158,"JavaScript","Allow interactive website code",setting_javascript,1);fr(218,200,390,1,setting_dark_mode?RGB(61,64,74):RGB(230,232,237));
-        system_toggle(210,"Website cookies","Keep website sign-in sessions",setting_cookies,ASTRA_HOST_BRIDGES);fr(218,252,390,1,setting_dark_mode?RGB(61,64,74):RGB(230,232,237));
-        system_toggle(262,"Compatibility engine","Use modern pages such as ChatGPT",setting_web_compat,ASTRA_HOST_BRIDGES);
+        system_toggle(210,"Website cookies","Keep sessions in Astra's native browser",setting_cookies,1);fr(218,252,390,1,setting_dark_mode?RGB(61,64,74):RGB(230,232,237));
+        system_toggle(262,"Compatibility engine",ASTRA_HOST_BRIDGES?"Use the connected browser service":"Not installed in this version",setting_web_compat,ASTRA_HOST_BRIDGES);
+        ol(542,155+browser_setting_row*52,58,34,sec_accent());
         rr(202,322,422,72,14,panel);
 #if ASTRA_HOST_BRIDGES
-        dtxt(218,338,"Modern website support is available",ink,2);dtxt(218,364,"Type chatgpt.com in Browser to open it.",muted,1);
+        dtxt(218,338,"Browser preferences",ink,2);dtxt(218,362,"Changes apply when you return to Browser.",muted,1);
 #else
-        dtxt(218,338,"Compatibility service unavailable",RGB(176,92,24),2);dtxt(218,364,"Native pages and secure HTTPS still work.",muted,1);
+        dtxt(218,338,"Native browser",ink,2);dtxt(218,362,"Changes apply when you return to Browser.",muted,1);
 #endif
+        dtxt(218,380,"Preferences reset after restarting Astra.",muted,1);
     }else if(settings_page==3){
         dtxt(210,126,"Connection status",muted,1);rr(202,144,422,126,14,panel);
         rr(218,160,18,18,9,my_ip?RGB(50,199,89):RGB(255,159,10));dtxt(250,160,my_ip?"Connected":"Not connected",ink,2);dtxt(250,184,net_status,muted,1);
         rr(218,224,132,28,8,sec_accent());dtxt(238,233,"Refresh network",RGB(255,255,255),1);
-        rr(202,284,422,72,14,panel);dtxt(218,300,"DNS and HTTPS",ink,2);dtxt(218,326,"Automatic DNS and certificate validation are enabled.",muted,1);
+        rr(202,284,422,72,14,panel);dtxt(218,300,"DNS and HTTPS",ink,2);dtxt(218,326,"Automatic DNS. HTTPS verification is unconfirmed.",muted,1);
     }else{
         dtxt(210,126,"Privacy controls",muted,1);rr(202,144,422,114,14,panel);
-        system_toggle(158,"Website cookies","Allow websites to keep sign-in data",setting_cookies,ASTRA_HOST_BRIDGES);fr(218,204,390,1,setting_dark_mode?RGB(61,64,74):RGB(230,232,237));
+        system_toggle(158,"Website cookies","Cookies for the native browser",setting_cookies,1);fr(218,204,390,1,setting_dark_mode?RGB(61,64,74):RGB(230,232,237));
         dtxt(218,218,"Usage reporting",ink,2);dtxt(548,222,"OFF",RGB(50,199,89),1);
         rr(202,272,422,76,14,panel);dtxt(218,288,"Your Astra session stays on this device",ink,2);dtxt(218,314,"No background analytics are sent by Astra.",muted,1);
     }
@@ -3196,9 +3915,9 @@ static void draw_browser(void){
     /* HTTPS is intentionally marked experimental: no false secure lock. */
     if(sneq(burl,"https",5)){fr(bx+5,by+8,9,12,RGB(232,164,45));dtxt(bx+7,by+10,"!",RGB(30,30,30),1);}
     else fr(bx+5,by+8,9,12,RGB(91,140,255));
-    int chars=(bw-26)/6,start=burl_len>chars?burl_len-chars:0;char urlvis[96];int uv=0;while(burl[start+uv]&&uv<chars&&uv<95){urlvis[uv]=burl[start+uv];uv++;}urlvis[uv]=0;
+    int chars=(bw-26)/BROWSER_TEXT_W,start=burl_len>chars?burl_len-chars:0;char urlvis[96];int uv=0;while(burl[start+uv]&&uv<chars&&uv<95){urlvis[uv]=burl[start+uv];uv++;}urlvis[uv]=0;
     dtxt(bx+18,by+8,urlvis,RGB(20,24,32),1);
-    if(blink)fr(bx+18+(burl_len-start)*6,by+6,2,16,RGB(91,140,255));
+    if(blink&&web_focus<0){int caret=burl_len-start;if(caret<0)caret=0;if(caret>chars)caret=chars;fr(bx+18+caret*BROWSER_TEXT_W,by+8,2,ASTRA_FONT_HEIGHT,RGB(91,140,255));}
     rr(BB_W-38,8,28,28,9,sec_accent());dtxt(BB_W-32,14,">",RGB(255,255,255),2);
     if(browser_loading)fr(bx+7,by+bh-3,bw-14,3,sec_accent());
     int py=50;rr(8,py,BB_W-16,BB_H-56-py,12,web_page_bg);
@@ -3207,11 +3926,11 @@ static void draw_browser(void){
     char st[70];scpy(st,browser_status,70);dtxt(190,py+6,st,http_tls_state==HTTP_TLS_UNVERIFIED?RGB(170,88,0):(setting_dark_mode?RGB(180,185,198):RGB(70,78,92)),1);
     int cy=py+24,ch=BB_H-56-cy;
     if(pg_lines==0)dtxt(20,cy+20,"Type a URL and press Enter",RGB(100,100,120),2);
-    else{int vis=ch/16,max_scroll=pg_lines>vis?pg_lines-vis:0,start=pg_scroll;if(start<0)start=0;if(start>max_scroll)start=max_scroll;pg_scroll=start;
+    else{int vis=ch/BROWSER_ROW_H,max_scroll=pg_lines>vis?pg_lines-vis:0,start=pg_scroll;if(start<0)start=0;if(start>max_scroll)start=max_scroll;pg_scroll=start;
         for(int k=0;k<WEB_MAX_ITEMS;k++)pg_rx[k]=pg_ry[k]=pg_rw[k]=pg_rh[k]=0;
-        for(int i=0;i<vis&&start+i<pg_lines;i++){int row=start+i,y=cy+3+i*16;if(pg_hidden[row])continue;unsigned int col=pg_fg[row];int width=slen(pg_content[row])*6;
-            if(pg_kind[row]==WEB_BUTTON){if(pg_remote_input[row]){if(width<180)width=180;width+=16;rr(12,y,width,14,4,RGB(250,251,253));ol(12,y,width,14,RGB(91,140,255));dtxt(20,y+3,pg_content[row],RGB(28,34,44),1);}else{if(width<42)width=42;width+=16;rr(12,y,width,14,4,pg_bg_set[row]?pg_bg[row]:web_page_bg);dtxt(20,y+3,pg_content[row],col,1);}pg_rx[row]=12;pg_ry[row]=y;pg_rw[row]=width;pg_rh[row]=14;}
-            else{if(pg_bg_set[row])fr(10,y-1,width+8,13,pg_bg[row]);dtxt(12,y+3,pg_content[row],col,1);if(pg_bold[row])dtxt(13,y+3,pg_content[row],col,1);if(pg_kind[row]==WEB_LINK){fr(12,y+12,width,1,col);pg_rx[row]=10;pg_ry[row]=y-1;pg_rw[row]=width+8;pg_rh[row]=15;}}}
+        for(int i=0;i<vis&&start+i<pg_lines;i++){int row=start+i,y=cy+3+i*BROWSER_ROW_H;if(pg_hidden[row])continue;unsigned int col=pg_fg[row];int width=slen(pg_content[row])*BROWSER_TEXT_W;
+            if(pg_kind[row]==WEB_BUTTON){int button_h=ASTRA_FONT_HEIGHT+4;if(pg_remote_input[row]){if(width<180)width=180;width+=16;rr(12,y,width,button_h,4,RGB(250,251,253));ol(12,y,width,button_h,RGB(91,140,255));dtxt(20,y+2,pg_content[row],RGB(28,34,44),1);}else{if(width<42)width=42;width+=16;rr(12,y,width,button_h,4,pg_bg_set[row]?pg_bg[row]:web_page_bg);dtxt(20,y+2,pg_content[row],col,1);}fr(12,y+button_h+1,width,1,RGB(91,140,255));if(web_focus==row)ol(10,y-2,width+4,button_h+5,RGB(91,140,255));pg_rx[row]=12;pg_ry[row]=y;pg_rw[row]=width;pg_rh[row]=button_h+2;}
+            else{if(pg_bg_set[row])fr(10,y-1,width+8,ASTRA_FONT_HEIGHT+4,pg_bg[row]);dtxt(12,y+2,pg_content[row],col,1);if(pg_bold[row])dtxt(13,y+2,pg_content[row],col,1);if(pg_kind[row]==WEB_LINK){fr(12,y+ASTRA_FONT_HEIGHT+3,width,1,col);if(web_focus==row)ol(10,y-2,width+8,ASTRA_FONT_HEIGHT+7,RGB(91,140,255));pg_rx[row]=10;pg_ry[row]=y-2;pg_rw[row]=width+8;pg_rh[row]=ASTRA_FONT_HEIGHT+7;}}}
         if(pg_lines>vis){int sbh=ch,th2=(vis*sbh)/pg_lines;if(th2<10)th2=10;int travel=sbh-th2;int ty2=cy+(max_scroll?(start*travel)/max_scroll:0);fr(BB_W-10,cy,8,sbh,RGB(210,215,224));fr(BB_W-9,ty2,6,th2,RGB(91,140,255));}}
     if(web_alert[0]){rr(130,160,380,112,9,RGB(35,40,54));rr(136,166,368,100,7,RGB(249,250,252));dtxt(154,184,"JAVASCRIPT",RGB(0,74,173),2);dtxt(154,216,web_alert,RGB(30,30,30),1);rr(420,238,66,20,5,RGB(54,99,210));dtxt(441,245,"OK",RGB(255,255,255),1);}
     draw_dock();}
@@ -3222,6 +3941,7 @@ static void draw_browser(void){
 static void redraw(void){
     dt=backbuf;dp=BB_W*4;dw=BB_W;dh=BB_H;
     blink_t++;if(blink_t>=25){blink_t=0;blink=!blink;}
+    aevum_mono_font=0;
     switch(cur_mode){
     case MODE_HOME:     draw_home();    break;
     case MODE_TERMINAL: draw_terminal();break;
@@ -3230,6 +3950,7 @@ static void redraw(void){
     case MODE_BROWSER:  draw_browser(); break;
     case MODE_NANO:     draw_nano();    break;
     case MODE_ORIZON:   draw_orizon();  break;
+    case MODE_HALL_OF_FAME: draw_hall_of_fame(); break;
     default:            draw_home();    break;}
     cdraw(mx,my);blit();}
 
@@ -3242,28 +3963,75 @@ static void switch_mode(int m){
         if(!burl[0]){
             scpy(burl,ASTRA_BROWSER_HOME_URL,URL_MAX);
             burl_len=slen(burl);
-            browser_navigate();}}}
+            browser_navigate();}
+        else if(browser_settings_pending)browser_navigate();}}
 
 /* =========================================================================
  * Click handlers
  * ========================================================================= */
-static void dock_click(void){int dy=BB_H-56;if(inside(mx,my,28,dy+10,48,36)){switch_mode(MODE_TERMINAL);return;}if(inside(mx,my,90,dy+8,52,44)){switch_mode(MODE_FILES);return;}if(inside(mx,my,158,dy+10,48,40)){switch_mode(MODE_SYSTEM);return;}if(inside(mx,my,226,dy+10,48,36)){switch_mode(MODE_BROWSER);return;}if(inside(mx,my,294,dy+8,52,44)){open_browser_url(YIPYAP_URL);return;}}
+
+static void dock_click(void){
+    int dy=BB_H-56;
+    int left=modern_dock_left();
+    int count=hall_revealed?6:5;
+
+    for(int i=0;i<count;i++){
+        int x=left+12+i*60;
+        if(!inside(mx,my,x,dy+3,48,44))
+            continue;
+
+        switch(i){
+            case 0: switch_mode(MODE_TERMINAL);break;
+            case 1: switch_mode(MODE_FILES);break;
+            case 2: switch_mode(MODE_SYSTEM);break;
+            case 3: switch_mode(MODE_BROWSER);break;
+            case 4: open_browser_url(YIPYAP_URL);break;
+            case 5: switch_mode(MODE_HALL_OF_FAME);break;
+        }
+        return;
+    }
+}
+
 static void files_enter(const char*name){
     if(seq(name,"..")){
         if(seq(files_cwd,"/"))return;
-        char tmp[VFS_NAME_LEN*2];scpy(tmp,files_cwd,VFS_NAME_LEN*2);
-        int l=slen(tmp);while(l>1&&tmp[l-1]!='/')l--;
+
+        int l=slen(files_cwd);
+        while(l>1 && files_cwd[l-1]!='/')l--;
         if(l>1)l--;
-        tmp[l]=0;
-        if(l==0){tmp[0]='/';tmp[1]=0;}
-        scpy(files_cwd,tmp,VFS_NAME_LEN*2);files_sel=-1;files_scroll=0;return;}
-    char path[VFS_NAME_LEN*2],base[VFS_NAME_LEN];
-    scpy(base,name,VFS_NAME_LEN);int bl=slen(base);if(bl>0&&base[bl-1]=='/')base[bl-1]=0;
-    if(seq(files_cwd,"/")){path[0]='/';scpy(path+1,base,VFS_NAME_LEN*2-1);}
-    else{scpy(path,files_cwd,VFS_NAME_LEN*2);int l=slen(path);path[l++]='/';scpy(path+l,base,VFS_NAME_LEN*2-l);}
-    if(vfs_dir_exists(path)&&vfs_can_dir(path,SEC_OP_X)){scpy(files_cwd,path,VFS_NAME_LEN*2);files_sel=-1;files_scroll=0;return;}
-    if(seq(name,"nano.app")){nano_open_path("/home/user/notes.txt",MODE_FILES);return;}
-    nano_open_path(path,MODE_FILES);}
+
+        files_cwd[l]=0;
+        files_sel=-1;
+        files_scroll=0;
+        native_loaded=0;
+        return;
+    }
+
+    int n=slen(name);
+
+    if(n>0 && name[n-1]=='/'){
+        int l=slen(files_cwd);
+
+        if(l+n+1>=sizeof(files_cwd))return;
+
+        if(l>1)files_cwd[l++]='/';
+
+        for(int i=0;i<n-1;i++)
+            files_cwd[l++]=name[i];
+
+        files_cwd[l]=0;
+        files_sel=-1;
+        files_scroll=0;
+        native_loaded=0;
+        return;
+    }
+
+    if(seq(files_cwd,"/") && seq(name,"A-INTRO.MP4")){
+        aevum_play(tprintln);
+        return;
+    }
+}
+
 static void files_click(void){
     int start_y=124;
     for(int row=0;row<11&&files_scroll+row<files_entry_count;row++){int i=files_scroll+row;
@@ -3282,11 +4050,11 @@ static void system_click(void){
         if(inside(mx,my,218,190,178,30)){setting_dark_mode=0;return;}
         if(inside(mx,my,400,190,178,30)){setting_dark_mode=1;return;}
         for(int i=0;i<4;i++)if(inside(mx,my,216+i*58,290,46,46)){setting_accent=i;return;}}
-    if(settings_page==2&&inside(mx,my,202,144,422,56)){setting_javascript=!setting_javascript;return;}
+    if(settings_page==2&&inside(mx,my,202,144,422,56)){browser_setting_row=0;browser_setting_toggle(0);return;}
 #if ASTRA_HOST_BRIDGES
-    if(settings_page==2&&inside(mx,my,202,201,422,51)){setting_cookies=!setting_cookies;return;}
-    if(settings_page==2&&inside(mx,my,202,253,422,57)){setting_web_compat=!setting_web_compat;return;}
-    if(settings_page==4&&inside(mx,my,202,144,422,60)){setting_cookies=!setting_cookies;return;}
+    if(settings_page==2&&inside(mx,my,202,201,422,51)){browser_setting_row=1;browser_setting_toggle(1);return;}
+    if(settings_page==2&&inside(mx,my,202,253,422,57)){browser_setting_row=2;browser_setting_toggle(2);return;}
+    if(settings_page==4&&inside(mx,my,202,144,422,60)){browser_setting_row=1;browser_setting_toggle(1);return;}
 #endif
     if(settings_page==3&&inside(mx,my,218,224,132,28)){scpy(net_status,"Refreshing network",64);if(nic_type!=NIC_NONE&&dhcp_configure())scpy(net_status,"Network connected",64);else scpy(net_status,"No DHCP response",64);return;}
     dock_click();}
@@ -3296,7 +4064,8 @@ static void system_key(unsigned char sc){
     if(sc==0x01){switch_mode(MODE_HOME);return;}
     if((is_ext&&sc==0x48)||sc==0x4B){if(settings_page>0)settings_page--;return;}
     if((is_ext&&sc==0x50)||sc==0x4D){if(settings_page<4)settings_page++;return;}
-    if(sc==0x1C){if(settings_page==0)setting_reduce_motion=!setting_reduce_motion;else if(settings_page==1)setting_dark_mode=!setting_dark_mode;else if(settings_page==2)setting_javascript=!setting_javascript;else if(settings_page==4)setting_cookies=!setting_cookies;}}
+    if(sc==0x0F&&settings_page==2){browser_setting_row=(browser_setting_row+1)%(ASTRA_HOST_BRIDGES?3:1);return;}
+    if(sc==0x1C||sc==0x39){if(settings_page==0)setting_reduce_motion=!setting_reduce_motion;else if(settings_page==1)setting_dark_mode=!setting_dark_mode;else if(settings_page==2)browser_setting_toggle(browser_setting_row);else if(settings_page==4)browser_setting_toggle(1);}}
 static void home_click(void){if(inside(mx,my,37,126,82,92)){switch_mode(MODE_TERMINAL);return;}if(inside(mx,my,143,126,82,92)){switch_mode(MODE_FILES);return;}if(inside(mx,my,249,126,82,92)){switch_mode(MODE_SYSTEM);return;}if(inside(mx,my,355,126,82,92)){switch_mode(MODE_BROWSER);return;}if(inside(mx,my,479,126,82,92)){open_browser_url(YIPYAP_URL);return;}dock_click();}
 static void orizon_open_selected(void){
     float mdx=orizon_player_x+5.0f,rdx=orizon_player_x-5.0f,dz=orizon_player_z+12.0f;
@@ -3306,20 +4075,37 @@ static void orizon_open_selected(void){
 static void orizon_click(void){
     if(mx<BB_W/2)orizon_player_x-=.7f;else orizon_player_x+=.7f;
     if(my<BB_H/2)orizon_player_z-=.7f;else orizon_player_z+=.7f;}
+static int browser_scroll_max(void){int visible=(BB_H-56-74)/BROWSER_ROW_H;return pg_lines>visible?pg_lines-visible:0;}
+static void browser_scroll(int amount){pg_scroll+=amount;if(pg_scroll<0)pg_scroll=0;int max=browser_scroll_max();if(pg_scroll>max)pg_scroll=max;}
+static int browser_scroll_drag;
 static void browser_click(void){
     if(web_alert[0]){web_alert[0]=0;return;}
+    if(inside(mx,my,BB_W-14,74,14,BB_H-56-74)){int max=browser_scroll_max();pg_scroll=((my-74)*max)/(BB_H-56-74);browser_scroll_drag=1;return;}
     if(inside(mx,my,38,8,BB_W-80,28)){web_focus=-1;web_remote_edit=-1;return;}
     for(int i=0;i<pg_lines;i++)if(pg_rw[i]&&inside(mx,my,pg_rx[i],pg_ry[i],pg_rw[i],pg_rh[i])){web_activate(i);return;}
     dock_click();}
 static void mouse_button(int left){
+    if(video_active){
+        if(left&&!mleft&&video_visible){
+            if(mx>=590&&my<=44)
+                video_closed=1;
+        }
+        mleft=left;
+        return;
+    }
+
     if(left&&!mleft){
-        if(cur_mode==MODE_ORIZON)orizon_click();
+        if(cur_mode!=MODE_ORIZON &&
+           inside(mx,my,modern_dock_left(),BB_H-56,
+                  modern_dock_width(),56))dock_click();
+        else if(cur_mode==MODE_ORIZON)orizon_click();
         else if(cur_mode==MODE_HOME)home_click();
         else if(cur_mode!=MODE_BROWSER&&inside(mx,my,0,0,120,38))switch_mode(MODE_HOME);
         else if(cur_mode==MODE_BROWSER){if(inside(mx,my,4,6,28,30))switch_mode(MODE_HOME);else if(inside(mx,my,BB_W-38,8,28,28))browser_navigate();else browser_click();}
         else if(cur_mode==MODE_FILES)files_click();
         else if(cur_mode==MODE_SYSTEM)system_click();
         else dock_click();}
+    if(browser_scroll_drag&&cur_mode==MODE_BROWSER){if(left){int y=my-74;if(y<0)y=0;if(y>BB_H-56-74)y=BB_H-56-74;pg_scroll=(y*browser_scroll_max())/(BB_H-56-74);}else browser_scroll_drag=0;}
     mleft=left;}
 
 static void files_key(unsigned char sc){
@@ -3398,6 +4184,7 @@ static int vmmouse_drain(void){
         if(buttons&0x00010000u)continue;
         mx=(int)((x*(BB_W-1))/65535u);
         my=(int)((y*(BB_H-1))/65535u);
+        if(cur_mode==MODE_BROWSER&&z)browser_scroll((int)z*3);
         mouse_button((buttons&0x20u)!=0);changed=1;}
     return changed;}
 
@@ -3422,10 +4209,19 @@ static void browser_key(unsigned char sc){
 #endif
     if(sc==0x01){switch_mode(MODE_HOME);return;}
     if(is_ext){
-        if(sc==0x48&&pg_scroll>0)pg_scroll--;
-        else if(sc==0x50){int vis=(BB_H-56-(50+24))/16,max=pg_lines>vis?pg_lines-vis:0;if(pg_scroll<max)pg_scroll++;}
+        if(sc==0x48)browser_scroll(-1);
+        else if(sc==0x50)browser_scroll(1);
+        else if(sc==0x49)browser_scroll(-20);
+        else if(sc==0x51)browser_scroll(20);
+        else if(sc==0x47)pg_scroll=0;
+        else if(sc==0x4F)pg_scroll=browser_scroll_max();
         return;}
-    if(sc==0x0F){int start=web_focus;for(int n=1;n<=pg_lines;n++){int row=(start+n)%pg_lines;if(pg_kind[row]==WEB_LINK||pg_kind[row]==WEB_BUTTON){web_focus=row;return;}}return;}
+#if ASTRA_HOST_BRIDGES
+    if((sc==0x3F||sc==0x40)&&web_remote){int saved=pg_scroll;
+        if(http_fetch_web_engine(burl,sc==0x40?-3:-2,0)){parse_html();web_remote=1;pg_scroll=saved;browser_scroll(0);scpy(browser_status,sc==0x40?"Full page opened on Mac":"Page updated",96);}
+        return;}
+#endif
+    if(sc==0x0F){int start=web_focus;for(int n=1;n<=pg_lines;n++){int row=(start+n)%pg_lines;if(pg_kind[row]==WEB_LINK||pg_kind[row]==WEB_BUTTON){web_focus=row;int vis=(BB_H-56-74)/BROWSER_ROW_H;if(row<pg_scroll)pg_scroll=row;else if(row>=pg_scroll+vis)pg_scroll=row-vis+1;return;}}return;}
     if(sc==0x0E){web_focus=-1;if(burl_len>0){burl_len--;burl[burl_len]=0;}}
     else if(sc==0x1C){if(web_focus>=0)web_activate(web_focus);else browser_navigate();}
     else if(sc<128){char c=shift?sc_shft[sc]:sc_norm[sc];if(c&&burl_len<URL_MAX-1){web_focus=-1;burl[burl_len++]=c;burl[burl_len]=0;}}}
@@ -3516,7 +4312,30 @@ static int handle_usb_report(const astra_usb_report_t*r){
     if(r->type==ASTRA_USB_REPORT_MOUSE&&r->length>=3){
         if(!mouse_logged){serial_puts("astra: USB mouse report received\n");mouse_logged=1;}
         int dx=(signed char)r->data[1],dy=(signed char)r->data[2];mx+=sdelta(dx);my+=sdelta(dy);
+        if(cur_mode==MODE_BROWSER&&r->length>=4)browser_scroll(-(int)(signed char)r->data[3]*3);
         if(mx<0)mx=0;if(my<0)my=0;if(mx>=BB_W)mx=BB_W-1;if(my>=BB_H)my=BB_H-1;mouse_button((r->data[0]&1)!=0);return 1;}
+    if(r->type==ASTRA_USB_REPORT_K60){
+        /* Interface zero, report ID 1: modifiers and 152 usage bits. */
+        static unsigned char previous[19], modifiers;
+        if(r->length<21 || r->data[0]!=1)return 0;
+        unsigned char mod=r->data[1];
+        if((mod^modifiers)&0x22)dispatch_key((mod&0x22)?0x2a:0xaa);
+        if((mod^modifiers)&0x11)dispatch_key((mod&0x11)?0x1d:0x9d);
+        modifiers=mod;
+        for(unsigned usage=4;usage<152;usage++){
+            unsigned byte=usage/8, mask=1u<<(usage%8);
+            if(!((previous[byte]^r->data[2+byte])&mask))continue;
+            int ext=0;
+            unsigned char sc=hid_to_set1(usage,&ext);
+            if(sc){
+                if(ext)dispatch_key(0xe0);
+                dispatch_key(sc|((r->data[2+byte]&mask)?0:0x80));
+            }
+        }
+        mcpy(previous,r->data+2,sizeof(previous));
+        if(!keyboard_logged){serial_puts("astra: K60 bitmap report received\n");keyboard_logged=1;}
+        return 1;
+    }
     if(r->type!=ASTRA_USB_REPORT_KEYBOARD||r->length<8)return 0;
     if(!keyboard_logged){serial_puts("astra: USB keyboard report received\n");keyboard_logged=1;}
     unsigned char mod=r->data[0];
@@ -3559,9 +4378,33 @@ static int network_selftest(void){
 #ifdef ASTRA_JS_SELFTEST
 #include "javascript_cases.h"
 #endif
+#ifdef ASTRA_COMPAT_SELFTEST
+#include "compat_cases.h"
+#endif
 void kernel_main(unsigned int magic,unsigned int addr){
     serial_init();serial_puts("astra: kernel entry\n");
+    astra_process_init();serial_puts("astra: native process manager ready\n");
+    astra_vm_init();serial_puts("astra: native virtual memory ready\n");
+    /* Minimal browser bootstrap image in Astra's own executable format. */
+    static const unsigned char browser_boot[36]={0x31,0x45,0x58,0x41,1,0,0,0,0,0,0,0,4,0,0,0,0,0,0,0,1,0,0,0,4,0,0,0,0,0,0,0,0x90,0x90,0x90,0xC3};
+    astra_process_t browser_process,renderer_process,gpu_process,network_process;
+    astra_chromium_runtime_t chromium_runtime;
+    astra_chromium_platform_t chromium_platform;
+    if(astra_process_spawn_role(browser_boot,sizeof(browser_boot),ASTRA_ROLE_BROWSER,"astra://browser",&browser_process)>0){astra_syscall_frame_t syscall={ASTRA_SYSCALL_ABI,ASTRA_SYS_ALLOC,64,0,0,0};if(astra_syscall_dispatch(&browser_process,&syscall))serial_puts("astra: browser syscalls ready\n");}
+    if(astra_process_spawn_role(browser_boot,sizeof(browser_boot),ASTRA_ROLE_RENDERER,"https://chatgpt.com",&renderer_process)>0)serial_puts("astra: isolated renderer process loaded\n");
+    if(astra_process_spawn_role(browser_boot,sizeof(browser_boot),ASTRA_ROLE_GPU,"astra://gpu",&gpu_process)>0)serial_puts("astra: GPU process loaded\n");
+    if(astra_process_spawn_role(browser_boot,sizeof(browser_boot),ASTRA_ROLE_NETWORK,"astra://network",&network_process)>0)serial_puts("astra: network service process loaded\n");
+    if(astra_chromium_bind_processes(&browser_process,&renderer_process,&gpu_process,&network_process,&chromium_runtime))serial_puts("astra: Chromium engine boundary bound\n");
+    if(astra_chromium_platform_init(&chromium_platform))serial_puts("astra: Chromium native platform services ready\n");
+    {const char ipc_probe[]="astra-ipc";char ipc_reply[16];unsigned int ipc_source=0;
+     if(chromium_platform.send(browser_process.pid,renderer_process.pid,ipc_probe,sizeof(ipc_probe))&&chromium_platform.receive(renderer_process.pid,ipc_reply,sizeof(ipc_reply),&ipc_source)>0&&ipc_source==browser_process.pid)serial_puts("astra: Chromium IPC channel ready\n");}
+    {astra_chromium_surface_t surface;if(chromium_platform.create_surface(320,200,&surface))serial_puts("astra: Chromium graphics surface ready\n");}
+    {char storage_value[16];if(chromium_platform.storage_set("https://chatgpt.com","astra","ready")&&chromium_platform.storage_get("https://chatgpt.com","astra",storage_value,sizeof(storage_value)))serial_puts("astra: Chromium origin storage ready\n");}
     __asm__ volatile("fninit");
+    clock_init();
+#ifdef ASTRA_COMPAT_SELFTEST
+    outl(0xf4,astra_compat_selftest()?1u:0u);for(;;)__asm__("hlt");
+#endif
 #ifdef ASTRA_JS_SELFTEST
     outl(0xf4,astra_js_selftest()?1u:0u);for(;;)__asm__("hlt");
 #endif
@@ -3578,6 +4421,14 @@ void kernel_main(unsigned int magic,unsigned int addr){
     multiboot_info_t*mbi=(multiboot_info_t*)addr;
     if(!(mbi->flags&(1<<12))){serial_puts("astra: no framebuffer flag\n");vgafail();}
     if((unsigned int)(mbi->framebuffer_addr>>32)){serial_puts("astra: framebuffer above 4GiB is unsupported by the i386 build\n");while(1)__asm__("hlt");}
+    if((mbi->flags&(1u<<3)) && mbi->mods_count==1){
+        const unsigned int *module=(const unsigned int*)mbi->mods_addr;
+        const char *name=(const char*)module[2];
+        if(name && seq(name,"aevum-active-edid") && module[1]>module[0]){
+            extern void aevum_audio_edid(const unsigned char*,unsigned);
+            aevum_audio_edid((const unsigned char*)module[0],module[1]-module[0]);
+        }
+    }
     fb_real=(unsigned char*)(unsigned int)mbi->framebuffer_addr;
     fb_w=mbi->framebuffer_width;fb_h=mbi->framebuffer_height;
     fb_pitch=mbi->framebuffer_pitch;fb_bpp=mbi->framebuffer_bpp;
@@ -3598,7 +4449,7 @@ void kernel_main(unsigned int magic,unsigned int addr){
     mset(term_out,0,sizeof(term_out));
     env_set("PATH","/home/user/bin:/usr/bin:/bin");env_set("SHELL","astrash");env_set("HOSTNAME","astra-orizon");
     sec_switch_user(sec_find_user("user"));
-    tprintln("Astra Orizon Shell " ASTRA_VERSION " - type 'help'");
+    tprintln("Aevum Shell " ASTRA_VERSION " - type 'help'");
 #ifdef ASTRA_NATIVE_SELFTEST
     serial_puts("astra: native ELF32 self-test\n");
     if(native_run_hello()==0)serial_puts("astra: native ELF32 C program passed\n");
@@ -3704,6 +4555,8 @@ void kernel_main(unsigned int magic,unsigned int addr){
     unsigned char mpkt[3];int mcycle=0;
     g_switch_mode=-1;
     while(1){
+        astra_process_tick();
+        if(cur_mode==MODE_BROWSER&&setting_javascript&&js_ready){static unsigned int poll=0;if(++poll>=1024){poll=0;unsigned int now=clock_milliseconds();if(astra_js_tick(now-js_clock_start)<0)scpy(browser_status,astra_js_error(),96);if(js_navigation[0])web_execute_js("void 0",-1);redraw();}}
         /* Process mode switch from terminal commands */
         if(g_switch_mode>=0){switch_mode(g_switch_mode);g_switch_mode=-1;redraw();}
         astra_usb_report_t usb_report;int usb_changed=0;
@@ -3730,3 +4583,97 @@ void kernel_main(unsigned int magic,unsigned int addr){
             continue;}
         dispatch_key(data);
         redraw();}}
+
+
+unsigned int aevum_video_time(void)
+{
+    return clock_milliseconds();
+}
+
+
+static void video_input(void){
+    static unsigned char packet[3];
+    static int cycle=0;
+    static int lastx=-1,lasty=-1;
+
+    if(!video_active)return;
+
+    astra_usb_report_t report;
+
+    for(int i=0;i<16&&astra_xhci_poll(&report);i++){
+        if(report.type==ASTRA_USB_REPORT_MOUSE)
+            handle_usb_report(&report);
+    }
+
+    for(int i=0;i<32;i++){
+        unsigned char status=inb(0x64);
+        if(status==0xff||!(status&1))break;
+
+        unsigned char data=inb(0x60);
+        if(!(status&0x20))continue;
+
+        if(cycle==0&&!(data&8))continue;
+
+        packet[cycle++]=data;
+
+        if(cycle==3){
+            cycle=0;
+
+            if(vmmouse_ok){
+                vmmouse_drain();
+            }else{
+                int dx=packet[1];
+                int dy=packet[2];
+
+                if(packet[0]&0x10)dx-=256;
+                if(packet[0]&0x20)dy-=256;
+
+                mx+=sdelta(dx);
+                my-=sdelta(dy);
+
+                if(mx<0)mx=0;
+                if(my<0)my=0;
+                if(mx>=BB_W)mx=BB_W-1;
+                if(my>=BB_H)my=BB_H-1;
+
+                mouse_button(packet[0]&1);
+            }
+        }
+    }
+
+    unsigned int now=clock_milliseconds();
+
+    if(!video_activity||
+       mx!=lastx||my!=lasty||
+       (mx>=590&&my<=44)){
+        video_activity=now;
+        video_visible=1;
+    }
+
+    lastx=mx;
+    lasty=my;
+
+    if(now-video_activity>=3000)
+        video_visible=0;
+}
+
+static void video_overlay(void){
+    if(!video_active||!video_visible)return;
+
+    for(int y=8;y<40;y++)
+        for(int x=598;x<632;x++)
+            pp(x,y,RGB(55,55,55));
+
+    for(int i=0;i<16;i++){
+        pp(607+i,16+i,RGB(255,255,255));
+        pp(622-i,16+i,RGB(255,255,255));
+    }
+
+    cdraw(mx,my);
+}
+
+int aevum_video_stop(void){
+    video_input();
+    return video_closed;
+}
+

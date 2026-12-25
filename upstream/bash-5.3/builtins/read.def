@@ -538,8 +538,7 @@ read_builtin (WORD_LIST *list)
 	     so we have to save input_string temporarily, run the unwind-
 	     protects, then restore input_string so we can use it later */
 	  orig_input_string = 0;
-	  if (i >= 0)
-	    input_string[i] = '\0';	/* make sure it's terminated */
+	  input_string[i] = '\0';	/* make sure it's terminated */
 	  if (i == 0)
 	    {
 	      t = (char *)xmalloc (1);
@@ -593,7 +592,8 @@ read_builtin (WORD_LIST *list)
 	  termsave.attrs = ttattrs;
 
 	  ttset = ttattrs;	  
-	  if ((silent ? ttfd_cbreak (fd, &ttset) : ttfd_onechar (fd, &ttset)) < 0)
+	  i = silent ? ttfd_cbreak (fd, &ttset) : ttfd_onechar (fd, &ttset);
+	  if (i < 0)
 	    sh_ttyerror (1);
 	  tty_modified = 1;
 	  add_unwind_protect (uw_ttyrestore, &termsave);
@@ -609,7 +609,8 @@ read_builtin (WORD_LIST *list)
       termsave.attrs = ttattrs;
 
       ttset = ttattrs;
-      if (ttfd_noecho (fd, &ttset) < 0)
+      i = ttfd_noecho (fd, &ttset);			/* ttnoecho (); */
+      if (i < 0)
 	sh_ttyerror (1);
 
       tty_modified = 1;
@@ -787,11 +788,8 @@ read_builtin (WORD_LIST *list)
 	  char *x;
 	  x = (char *)xrealloc (input_string, size += 128);
 
-#if 0
-	  /* This is, in theory, undefined behavior, since input_string may
-	     have been freed. */
+	  /* Only need to change unwind-protect if input_string changes */
 	  if (x != input_string)
-#endif
 	    {
 	      input_string = x;
 	      remove_unwind_protect ();
